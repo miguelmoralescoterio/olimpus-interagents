@@ -17,6 +17,19 @@ package-mode = false
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8"
 pytest-asyncio = ">=0.23"
+pytest-cov = ">=6"
+coverage = {version = ">=7.10", extras = ["toml"]}
+diff-cover = ">=9"
+
+[tool.coverage.run]
+branch = true
+parallel = true
+relative_files = true
+# Measure the processes the integration tests spawn. A process killed with
+# SIGKILL, or started with a stripped environment, reports nothing.
+patch = ["subprocess"]
+# The plugin bundle is a verified mirror of the core, so it is not measured.
+source = ["skills/interagents/bin", "adapters", "scripts"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

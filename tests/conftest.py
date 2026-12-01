@@ -1,9 +1,10 @@
-import os
 import socket
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests import isolation
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = REPO_ROOT / "skills" / "interagents"
@@ -11,11 +12,10 @@ SKILL_DIR = REPO_ROOT / "skills" / "interagents"
 # <skill-dir>/bin/, where the runtime now lives.
 sys.path.insert(0, str(SKILL_DIR))
 
-# Tests run with the dev environment's Python (which has websockets/psutil
-# installed via requirements-dev.txt). Disable the entry-point bootstrap
-# that would re-exec under ~/.olimpus/interagents/venv if one
-# exists — that venv is for the user's runtime, not for tests.
-os.environ["INTERAGENTS_NO_REEXEC"] = "1"
+# Must run before any test module imports `bin`: several entry points compute
+# paths under HOME at import time. Also disables the re-exec into the user's
+# runtime venv. Raises, so nothing runs, if isolation cannot be established.
+isolation.activate()
 
 
 @pytest.fixture

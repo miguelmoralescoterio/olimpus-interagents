@@ -13,6 +13,7 @@ dist/
 .tox/
 .coverage
 .coverage.*
+coverage.xml
 htmlcov/
 
 # Virtualenvs

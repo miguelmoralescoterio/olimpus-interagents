@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +32,8 @@ def fake_plugin_root(tmp_path: Path) -> Path:
 
 
 def _run(args: list[str], plugin_root: Path | None) -> subprocess.CompletedProcess:
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"]}
+    env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE")})
     if plugin_root is not None:
         env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
     return subprocess.run(
