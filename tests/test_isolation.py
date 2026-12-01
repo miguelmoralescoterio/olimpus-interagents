@@ -40,6 +40,10 @@ def test_session_sockets_and_child_processes_are_guarded():
     {"HOME": "/nonexistent-home",
      "INTERAGENTS_DATA_DIR": str(isolation.live_data_dir() / "clients")},
     {"HOME": "/nonexistent-home", "INTERAGENTS_DATA_DIR": str(isolation.real_home())},
+    {"HOME": "/nonexistent-home",
+     "INTERAGENTS_DATA_DIR": str(isolation.live_data_dir()).upper()},
+    {"HOME": "/nonexistent-home", "INTERAGENTS_PORT": str(LIVE)},
+    {"HOME": "/nonexistent-home", "CLAUDE_PLUGIN_OPTION_PORT": str(LIVE)},
 ])
 def test_environment_able_to_reach_live_state_is_refused(env):
     with pytest.raises(isolation.IsolationError):
@@ -54,6 +58,11 @@ def test_throwaway_home_without_data_dir_is_accepted(tmp_path):
     ["python3", "server.py", "--port", str(LIVE)],
     ["python3", "/repo/bin/client.py", "--name", "alpha"],
     ["python3", "/repo/bin/server.py"],
+    ["python3", "-m", "bin.server"],
+    ["python3", "-m", "bin.client", "--name", "alpha"],
+    ["python3", "/repo/bin/client.py", f"--port={LIVE}"],
+    ["python3", "send.py", "--url", f"ws://127.0.0.1:{LIVE}/"],
+    ["python3", "-c", f"connect(('127.0.0.1', {LIVE}))"],
     f"python3 send.py --port {LIVE}",
 ])
 def test_command_that_would_use_the_live_port_is_refused(command):
@@ -63,7 +72,10 @@ def test_command_that_would_use_the_live_port_is_refused(command):
 
 @pytest.mark.parametrize("command", [
     ["python3", "/repo/bin/client.py", "--port", str(OTHER_PORT)],
+    ["python3", "/repo/bin/client.py", f"--port={OTHER_PORT}"],
     ["python3", "/repo/bin/auto_start.py", "--status"],
+    ["python3", "-c", f"port = {LIVE}1"],
+    f"python3 send.py --port {OTHER_PORT}",
 ])
 def test_command_on_an_isolated_port_is_accepted(command):
     assert isolation.require_safe_command(command) is None
@@ -99,7 +111,9 @@ def test_live_port_never_reaches_the_socket(guarded_socket, operation):
     assert guarded_socket.calls == []
 
 
-@pytest.mark.parametrize("address", [("127.0.0.1", OTHER_PORT), "/tmp/unix.sock"])
+@pytest.mark.parametrize("address", [
+    ("127.0.0.1", OTHER_PORT), ("127.0.0.1",), "/tmp/unix.sock", 5,
+])
 def test_other_addresses_pass_through_the_guard(guarded_socket, address):
     guarded_socket.connect(address)
 

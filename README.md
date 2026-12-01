@@ -351,8 +351,8 @@ per-adapter troubleshooting.
 make test-fast
 make test
 make coverage            # line and branch report, writes coverage.xml
-make coverage-diff       # 98.5% line coverage required on changes vs origin/develop
-make architecture-check  # layering, adapter independence, core/plugin mirror
+make coverage-diff       # 98.5% on changed lines vs origin/develop; new files also on branches
+make architecture-check  # layering, adapter independence, plugin bundle symlinked to core
 ```
 
 The suite never talks to your running bus: `tests/isolation.py` moves `HOME`

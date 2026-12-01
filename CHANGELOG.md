@@ -8,9 +8,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Test isolation guard (OLIMPUSSW-1586): the suite runs with a temporary `HOME`
   and data dir, refuses the live bus port, and aborts if isolation fails.
-- `make coverage` and `make coverage-diff` (98.5% on changed lines).
+- `make coverage` and `make coverage-diff` (98.5% on changed lines; new files
+  are also held to it on branches).
 - `make architecture-check`: core layering, adapter independence, persistence
-  access only through `storage.py`, and the core/plugin bundle mirror.
+  and transport libraries only in their owning modules, and a check that the
+  Codex plugin `bin/` and `requirements.txt` stay symlinks to the core.
 
 ## [0.1.6] - 2026-11-03
 

@@ -28,8 +28,11 @@ relative_files = true
 # Measure the processes the integration tests spawn. A process killed with
 # SIGKILL, or started with a stripped environment, reports nothing.
 patch = ["subprocess"]
-# The plugin bundle is a verified mirror of the core, so it is not measured.
-source = ["skills/interagents/bin", "adapters", "scripts"]
+# The plugin bundle is symlinked to the core, so it is not measured. The test
+# isolation guard is measured because it is production-grade safety code; the
+# test modules themselves are not.
+source = ["skills/interagents/bin", "adapters", "scripts", "tests"]
+omit = ["*/tests/test_*.py", "*/tests/conftest.py"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

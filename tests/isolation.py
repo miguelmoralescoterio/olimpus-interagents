@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import socket
 import subprocess
 import tempfile
@@ -30,7 +31,8 @@ LEAKY_VARS = (
     "CLAUDE_PLUGIN_OPTION_IDLE_SHUTDOWN_MINUTES",
     "CLAUDE_PLUGIN_ROOT",
 )
-LISTENER_SCRIPTS = ("client.py", "server.py")
+LISTENER_SCRIPTS = ("client.py", "server.py", "bin.client", "bin.server")
+LIVE_PORT_RE = re.compile(rf"(?<!\d){LIVE_PORT}(?!\d)")
 
 
 class IsolationError(RuntimeError):
@@ -47,7 +49,10 @@ def live_data_dir() -> Path:
 
 
 def _overlaps(path: Path, other: Path) -> bool:
-    return path == other or path in other.parents or other in path.parents
+    """Case-insensitive on purpose: macOS volumes ignore case, so refusing a
+    differently-cased spelling of the live dir only errs on the safe side."""
+    a, b = str(path).casefold(), str(other).casefold()
+    return a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep)
 
 
 def require_isolated(env: Mapping[str, str]) -> None:
@@ -57,6 +62,9 @@ def require_isolated(env: Mapping[str, str]) -> None:
     resolved_home = Path(home).resolve()
     if resolved_home == real_home():
         raise IsolationError("HOME points at the real home")
+    for name in PORT_VARS:
+        if env.get(name) == str(LIVE_PORT):
+            raise IsolationError(f"{name} points at the live port {LIVE_PORT}")
     default_dir = resolved_home / ".olimpus" / "interagents"
     data_dir = Path(env.get(DATA_DIR_VAR) or default_dir).resolve()
     if _overlaps(data_dir, live_data_dir()):
@@ -65,10 +73,10 @@ def require_isolated(env: Mapping[str, str]) -> None:
 
 def require_safe_command(args: object) -> None:
     words = [str(a) for a in args] if isinstance(args, (list, tuple)) else str(args).split()
-    if str(LIVE_PORT) in words:
+    if any(LIVE_PORT_RE.search(word) for word in words):
         raise IsolationError(f"child process targets the live port {LIVE_PORT}")
     launches_listener = any(Path(w).name in LISTENER_SCRIPTS for w in words)
-    if launches_listener and "--port" not in words:
+    if launches_listener and not any(w.split("=")[0] == "--port" for w in words):
         raise IsolationError("bus process launched without --port would use the live port")
 
 

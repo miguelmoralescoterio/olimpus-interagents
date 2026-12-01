@@ -5,7 +5,9 @@ Rules:
   also rules out import cycles; every core module must be assigned a layer;
 - the core never imports an agent adapter;
 - persistence libraries are reachable only through their owning module;
-- the Codex plugin bundle is a byte-identical mirror of the core runtime.
+- the Codex plugin bundle links to the core runtime instead of copying it, so
+  it cannot drift (a symlink is followed when reading, so byte-comparing a
+  linked bundle against the core could never fail).
 """
 
 from __future__ import annotations
@@ -37,8 +39,11 @@ LAYERS = {
     "loop": 3,
 }
 ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
-RESTRICTED_LIBRARIES = {"sqlite3": frozenset({"storage"})}
-MIRRORED_PATTERNS = ("bin/*.py", "requirements.txt")
+RESTRICTED_LIBRARIES = {
+    "sqlite3": frozenset({"storage"}),
+    "websockets": frozenset({"client", "list", "send", "server"}),
+}
+LINKED_PATHS = ("bin", "requirements.txt")
 
 
 def imported_names(source: str) -> Iterator[str]:
@@ -91,20 +96,18 @@ def module_violations(path: Path) -> Iterator[str]:
     yield from sorted({violation for violation in found if violation})
 
 
-def _mirrored_files(base: Path) -> dict[str, bytes]:
-    return {
-        path.relative_to(base).as_posix(): path.read_bytes()
-        for pattern in MIRRORED_PATTERNS
-        for path in base.glob(pattern)
-    }
+def _link_violation(root: Path, name: str) -> Iterator[str]:
+    link = root / BUNDLE / name
+    core = root / CORE / name
+    if not link.is_symlink():
+        yield f"mirror: bundle '{name}' must be a symlink to the core, not a copy or missing"
+    elif link.resolve() != core.resolve():
+        yield f"mirror: bundle '{name}' links to {link.resolve()}, not to the core"
 
 
 def mirror_violations(root: Path) -> Iterator[str]:
-    core = _mirrored_files(root / CORE)
-    bundle = _mirrored_files(root / BUNDLE)
-    for name in sorted(core.keys() | bundle.keys()):
-        if core.get(name) != bundle.get(name):
-            yield f"mirror: {name} differs between the core and the plugin bundle"
+    for name in LINKED_PATHS:
+        yield from _link_violation(root, name)
 
 
 def check(root: Path) -> list[str]:
