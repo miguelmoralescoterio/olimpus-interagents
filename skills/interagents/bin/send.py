@@ -49,9 +49,10 @@ async def _run(args) -> int:
     try:
         ws = await websockets.connect(
             f"ws://{host}:{port}/", max_size=shared.WS_FRAME_CAP,
+            open_timeout=shared.CLIENT_CONNECT_TIMEOUT_S,
         )
-    except OSError as e:
-        print(f"connect failed: {e}", file=sys.stderr)
+    except (OSError, asyncio.TimeoutError) as e:
+        print(f"connect failed: {e or 'timed out'}", file=sys.stderr)
         return 1
 
     try:
@@ -66,9 +67,15 @@ async def _run(args) -> int:
             "for_session": for_session,
             "nonce": nonce,
             "token": token,
+            "capabilities": list(shared.SERVER_CAPABILITIES),
         }))
-        welcome_raw = await ws.recv()
-        welcome = json.loads(welcome_raw)
+        try:
+            welcome = json.loads(await asyncio.wait_for(
+                ws.recv(), timeout=shared.CLIENT_REPLY_TIMEOUT_S))
+        except asyncio.TimeoutError:
+            print(f"server did not answer hello within {shared.CLIENT_REPLY_TIMEOUT_S:g}s",
+                  file=sys.stderr)
+            return 1
         if welcome.get("op") == "error":
             code = welcome.get("code", "")
             if code in (shared.ErrorCode.UNKNOWN_PEER, shared.ErrorCode.UNAUTHORIZED):
@@ -91,27 +98,77 @@ async def _run(args) -> int:
         if not args.all:
             payload["to"] = args.to
         await ws.send(json.dumps(payload))
-
-        # Wait briefly for an error frame; success is silence.
-        try:
-            resp_raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
-            resp = json.loads(resp_raw)
-            if resp.get("op") == "queued":
-                print(f"queued: {resp.get('to', '')} is offline; "
-                      f"msg={resp.get('msg_id', '')} delivered on reconnect")
-            if resp.get("op") == "error":
-                msg = f"error: {resp.get('code', '')}: {resp.get('message', '')}"
-                if "matches" in resp:
-                    msg += f" (matches: {', '.join(resp['matches'])})"
-                if "candidates" in resp:
-                    msg += f" (try: {', '.join(resp['candidates'])})"
-                print(msg, file=sys.stderr)
-                return 1
-        except asyncio.TimeoutError:
-            pass
+        return await _report_outcome(ws, acks_supported(welcome))
     finally:
         await ws.close()
-    return 0
+
+
+def acks_supported(welcome: dict) -> bool:
+    return shared.CAP_ACCEPTED in (welcome.get("capabilities") or [])
+
+
+async def _next_outcome(ws, timeout: float) -> dict | None:
+    """First frame that settles the send; unrelated bus events are skipped."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return None
+        try:
+            frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
+        except asyncio.TimeoutError:
+            return None
+        if frame.get("op") in OUTCOME_OPS:
+            return frame
+
+
+OUTCOME_OPS = ("accepted", "queued", "error")
+
+
+async def _report_outcome(ws, acks: bool) -> int:
+    """A server that supports `accepted` always answers, so silence means the
+    delivery is unknown and is reported as a failure. A legacy server answers
+    only on failure, so silence there keeps meaning success."""
+    timeout = shared.CLIENT_REPLY_TIMEOUT_S if acks else shared.LEGACY_ERROR_WAIT_S
+    frame = await _next_outcome(ws, timeout)
+    if frame is None:
+        if acks:
+            print(f"no acknowledgement from the server within {timeout:g}s; "
+                  "delivery status unknown", file=sys.stderr)
+            return 1
+        return 0
+    code, out, err = describe_outcome(frame)
+    if out:
+        print(out)
+    if err:
+        print(err, file=sys.stderr)
+    return code
+
+
+def describe_outcome(frame: dict) -> tuple[int, str, str]:
+    """(exit code, stdout line, stderr line) for a settling frame."""
+    if frame["op"] == "queued":
+        return 0, (f"queued: {frame.get('to', '')} is offline; "
+                   f"msg={frame.get('msg_id', '')} delivered on reconnect"), ""
+    if frame["op"] == "accepted":
+        return 0, _describe_accepted(frame), ""
+    msg = f"error: {frame.get('code', '')}: {frame.get('message', '')}"
+    if "matches" in frame:
+        msg += f" (matches: {', '.join(frame['matches'])})"
+    if "candidates" in frame:
+        msg += f" (try: {', '.join(frame['candidates'])})"
+    return 1, "", msg
+
+
+def _describe_accepted(frame: dict) -> str:
+    line = (f"accepted: msg={frame.get('msg_id', '')} to={frame.get('to', '')} "
+            f"state={frame.get('state', '')}")
+    if "recipients" in frame:
+        line += f" reached={frame.get('reached', 0)}/{frame['recipients']}"
+    if not frame.get("persisted", False):
+        line += " (not stored in SQLite)"
+    return line
 
 
 def main() -> int:

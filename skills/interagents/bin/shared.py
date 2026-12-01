@@ -33,6 +33,17 @@ RECONNECT_BACKOFF_MAX_S = 4.0
 RECONNECT_JITTER_FRAC = 0.2
 ELECTION_BIND_RETRIES = 8
 BROADCAST_RATE_LIMIT_PER_MIN = 60
+# Control CLIs (send/list) never block forever on a wedged or old server.
+CLIENT_CONNECT_TIMEOUT_S = 5.0
+CLIENT_REPLY_TIMEOUT_S = 5.0
+# Servers that predate the `accepted` capability answer only on failure, so a
+# sender talking to one waits this long for an error frame and then assumes
+# success (the historical "silence = success" contract).
+LEGACY_ERROR_WAIT_S = 1.0
+# Optional protocol features, negotiated in hello/welcome so that clients and
+# servers of different versions keep working.
+CAP_ACCEPTED = "accepted"
+SERVER_CAPABILITIES = (CAP_ACCEPTED,)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -56,6 +67,8 @@ class ErrorCode:
     RATE_LIMITED = "rate_limited"
     HOP_LIMIT = "hop_limit"
     UNKNOWN_OP = "unknown_op"
+    PERSIST_FAILED = "persist_failed"
+    DELIVERY_FAILED = "delivery_failed"
 
 
 def data_dir() -> Path:
