@@ -350,7 +350,15 @@ per-adapter troubleshooting.
 ```bash
 make test-fast
 make test
+make coverage            # line and branch report, writes coverage.xml
+make coverage-diff       # 98.5% on changed lines vs origin/develop; new files also on branches
+make architecture-check  # layering, adapter independence, plugin bundle symlinked to core
 ```
+
+The suite never talks to your running bus: `tests/isolation.py` moves `HOME`
+and `INTERAGENTS_DATA_DIR` to a temporary directory, refuses sockets on port
+9474 and child processes that would reach the live state or port, and aborts
+before any test runs if that isolation does not take effect.
 
 Useful environment variables:
 

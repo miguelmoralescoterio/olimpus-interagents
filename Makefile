@@ -9,20 +9,43 @@ RUNTIME_REQS := skills/interagents/requirements.txt
 # pulling new deps just means re-running `make test`.
 DEPS_STAMP := $(VENV)/.deps-stamp
 
-.PHONY: test test-fast clean help
+COVERAGE_XML := coverage.xml
+BASE ?= origin/develop
+NEW_CODE_MIN_COVERAGE := 98.5
+
+.PHONY: test test-fast coverage coverage-diff architecture-check clean help
 .DEFAULT_GOAL := help
 
 help:
-	@echo "Targets (all run inside $(VENV); system Python is never touched):"
-	@echo "  make test       Run the full pytest suite."
-	@echo "  make test-fast  Skip subprocess-spawning tests (@pytest.mark.slow)."
-	@echo "  make clean      Remove $(VENV)."
+	@echo "Targets (installs stay inside $(VENV); system Python is never modified):"
+	@echo "  make test                Run the full pytest suite."
+	@echo "  make test-fast           Skip subprocess-spawning tests (@pytest.mark.slow)."
+	@echo "  make coverage            Full suite with line and branch coverage."
+	@echo "  make coverage-diff       Require $(NEW_CODE_MIN_COVERAGE)% on changed lines and, for new files, line+branch."
+	@echo "  make architecture-check  Check layering, adapter independence and the plugin symlinks."
+	@echo "  make clean               Remove $(VENV)."
 
 test: $(DEPS_STAMP)
 	$(PYTEST) -q
 
 test-fast: $(DEPS_STAMP)
 	$(PYTEST) -q -m "not slow"
+
+coverage: $(DEPS_STAMP)
+	$(PYTEST) -q --cov --cov-report=term-missing --cov-report=xml:$(COVERAGE_XML)
+
+# diff-cover only sees lines; new files are also held to the threshold on lines
+# plus branches, because they have no legacy baseline to excuse them.
+coverage-diff: coverage
+	$(VENV)/bin/diff-cover $(COVERAGE_XML) --compare-branch=$(BASE) --fail-under=$(NEW_CODE_MIN_COVERAGE)
+	@new="$$(git diff --name-only --diff-filter=A $(BASE)...HEAD -- '*.py' | grep -v '^tests/test_' | grep -v '^tests/conftest.py$$' | paste -sd, -)"; \
+	if [ -n "$$new" ]; then \
+		echo "New files (line+branch): $$new"; \
+		$(VENV)/bin/coverage report --include="$$new" --fail-under=$(NEW_CODE_MIN_COVERAGE); \
+	fi
+
+architecture-check:
+	python3 -I scripts/architecture_check.py
 
 clean:
 	rm -rf $(VENV)
