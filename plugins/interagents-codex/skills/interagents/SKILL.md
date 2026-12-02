@@ -92,6 +92,18 @@ Mark your own received messages so senders can see their real state:
 that is never acked expires and leaves a `failed`/`expired` trace rather than
 disappearing quietly.
 
+## Retention of old history (nothing runs it yet)
+
+The store can delete history older than a number of days, one bounded batch per
+call. **No command and no server task triggers it yet** (scheduler and manual
+`VACUUM` command: pending, PR5b). Two keys in the `settings` table, read on every
+sweep: `retention_days` (default `60`; `0` or less disables it) and
+`purge_batch_limit` (default `5000` rows per sweep, at least `2`). A non-integer
+value makes the sweep fail without deleting. It removes old messages (read or
+not) with their deliveries and inbox rows, and old unreferenced sessions; never
+`messages.log`, never `VACUUM`. It reports counts only: `deleted`,
+`purged_undelivered`, `purged_unread`, `remaining`, `took_ms`.
+
 ## Inspecting state
 
 Use `python3 <skill-dir>/bin/interagents.py export` to inspect persisted

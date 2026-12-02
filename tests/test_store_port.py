@@ -63,8 +63,8 @@ class TestAdapterConformance:
             "catch_up_direct", "close", "expire_undelivered", "export_state", "get_message",
             "inbox_for_name", "latest_session_for_name", "mark_delivered", "mark_disposition",
             "mark_read", "mark_session_disconnected", "mark_stale_sessions", "pending_inbox",
-            "pending_replay_for_session", "purge_expired", "store_message", "touch_session",
-            "upsert_session",
+            "pending_replay_for_session", "purge_expired", "purge_older_than", "retention_settings",
+            "store_message", "touch_session", "upsert_session",
         ]
 
     @pytest.mark.parametrize("method", PORT_METHODS)

@@ -29,6 +29,7 @@ LAYERS = {
     "ports": 0,
     "shared": 0,
     "discover": 1,
+    "retention": 1,
     "spawn": 1,
     "storage": 1,
     "bootstrap": 2,

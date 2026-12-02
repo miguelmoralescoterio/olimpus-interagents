@@ -423,6 +423,29 @@ surface this to the user after running.
 user first invokes any `/interagents` command in a session). The
 default for fresh installs is `off` (lazy).
 
+## retention — old history (nothing runs it yet)
+
+The store can delete history older than a number of days, one bounded batch per
+call. **No command and no server task triggers it yet** (the scheduler and a
+manual `VACUUM` command are pending, PR5b).
+
+Settings live in the `settings` table of `interagents.sqlite3` and are read on
+every sweep, so a change needs no restart:
+
+| key                 | default | meaning                                                    |
+| :------------------ | :------ | :--------------------------------------------------------- |
+| `retention_days`    | `60`    | Age that makes history deletable. `0` or less = disabled.  |
+| `purge_batch_limit` | `5000`  | Most rows one sweep removes, all tables. At least `2`.     |
+
+A value that is not an integer (or a limit below `2`) makes the sweep fail
+without deleting anything.
+
+What a sweep removes: old messages, whether or not anybody read them, with their
+deliveries and inbox rows; then old, non-active sessions nothing refers to. It
+never touches `messages.log`, never runs `VACUUM` (the file does not shrink) and
+reports counts only: `deleted`, `purged_undelivered` (reached no process),
+`purged_unread` (reached one, never marked read), `remaining`, `took_ms`.
+
 ## Truncated messages
 
 Long messages (whose body exceeds the ~400-char stdout cap) arrive in
