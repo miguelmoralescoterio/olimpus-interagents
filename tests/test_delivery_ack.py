@@ -157,8 +157,8 @@ class TestAcceptedAcknowledgement:
         srv, port, token = bus
         sender, _, _, _ = await _agent(port, token, "milk", capabilities=ACCEPTED)
         target, _, _, _ = await _agent(port, token, "luffy")
-        srv._db.close()
-        srv._db = None
+        srv._store.close()
+        srv._store = None
         try:
             await _direct(sender, "luffy")
             ack = await _next(sender, "accepted")
@@ -227,7 +227,7 @@ class TestQueuedIsHonest:
         finally:
             await sender.close()
 
-        stored = srv._db.execute(
+        stored = srv._store.connection.execute(
             "select kind, text from messages where id = ?", (reply["msg_id"],)
         ).fetchone()
         assert (reply["op"], stored["kind"], stored["text"]) == (

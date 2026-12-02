@@ -4,6 +4,8 @@ Rules:
 - core modules only import core modules from a strictly lower layer, which
   also rules out import cycles; every core module must be assigned a layer;
 - the core never imports an agent adapter;
+- the storage adapter is imported only by the composition root (`bootstrap`) and
+  the CLIs listed in RESTRICTED_MODULES, never by the server or a port;
 - persistence libraries are reachable only through their owning module;
 - the Codex plugin bundle links to the core runtime instead of copying it, so
   it cannot drift (a symlink is followed when reading, so byte-comparing a
@@ -23,10 +25,13 @@ BUNDLE = Path("plugins/interagents-codex/skills/interagents")
 LAYERS = {
     "__init__": 0,
     "auto_start": 0,
+    "policy": 0,
+    "ports": 0,
     "shared": 0,
     "discover": 1,
     "spawn": 1,
     "storage": 1,
+    "bootstrap": 2,
     "client": 2,
     "disconnect": 2,
     "drain": 2,
@@ -34,7 +39,7 @@ LAYERS = {
     "list": 2,
     "mcp_stdio": 2,
     "send": 2,
-    "server": 2,
+    "server": 3,
     "state": 2,
     "loop": 3,
 }
@@ -42,6 +47,12 @@ ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
 RESTRICTED_LIBRARIES = {
     "sqlite3": frozenset({"storage"}),
     "websockets": frozenset({"client", "list", "send", "server"}),
+}
+# Adapters are reached through the composition root. The server and the ports
+# never import one; the CLIs below still open the SQLite adapter themselves and
+# are listed so the exception is visible (they move behind the port in PR4).
+RESTRICTED_MODULES = {
+    "storage": frozenset({"bootstrap", "drain", "mcp_stdio", "state"}),
 }
 LINKED_PATHS = ("bin", "requirements.txt")
 
@@ -84,6 +95,9 @@ def import_violation(module: str, name: str) -> str | None:
     if owners is not None and module not in owners:
         return f"{module}: '{parts[0]}' is only reachable through its owning module"
     target = _core_target(parts)
+    owners = RESTRICTED_MODULES.get(target or "")
+    if owners is not None and module not in owners:
+        return f"{module}: adapter '{target}' is only reachable through the composition root"
     return _layer_violation(module, target) if target else None
 
 

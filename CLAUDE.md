@@ -106,6 +106,18 @@ Three process classes share a localhost WebSocket bus:
 `bin/spawn.py` is the election + spawn boundary; `bin/shared.py` is
 paths, validation, sanitizer, atomic bearer-token, identity helpers.
 
+### Storage port (`bin/ports.py`, `bin/bootstrap.py`)
+
+`server.py` talks to a `ports.MessageStore`, never to SQLite: `bootstrap.open_store()`
+picks the one active adapter from `INTERAGENTS_STORE` (default `sqlite`; an unknown
+value raises `StoreConfigError` and the server refuses to start, no silent
+fallback). `storage.SqliteMessageStore` is the adapter and binds the functions in
+`storage.py`, which stay the single SQLite implementation. `drain.py`, `state.py`
+and `mcp_stdio.py` still open SQLite themselves; `make architecture-check` lists
+them as the only allowed importers of `storage` besides `bootstrap`. Pure policy
+(who is Claude, what a pulse is) lives in `bin/policy.py`. In tests,
+`server._store.connection` is the raw SQLite connection.
+
 ## Non-obvious invariants (read before changing the affected code)
 
 ### Race-free server election (`bin/spawn.py` + `bin/server.py --fd`)

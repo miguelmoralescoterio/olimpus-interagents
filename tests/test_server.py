@@ -113,7 +113,7 @@ class TestServerIdentityOrdering:
         task = asyncio.create_task(srv.serve())
         await srv.wait_ready()
         try:
-            assert srv._db is None
+            assert srv._store is None
             ws = await _connect(free_port)
             receiver = await _connect(free_port)
             try:
@@ -602,7 +602,7 @@ class TestReconnect:
                 assert welcome["op"] == "welcome"
                 assert welcome["session_id"] == sid
 
-                pending = storage.drain_pending(srv._db, session_id=sid, limit=10)
+                pending = storage.drain_pending(srv._store.connection, session_id=sid, limit=10)
                 assert [row["text"] for row in pending] == ["first", "second"]
             finally:
                 await ws2.close()
