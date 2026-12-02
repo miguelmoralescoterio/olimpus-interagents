@@ -19,6 +19,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and transport libraries only in their owning modules, and a check that the
   Codex plugin `bin/` and `requirements.txt` stay symlinks to the core.
 
+- Resend on reconnect (OLIMPUSSW-1586, PR2): a direct that no session ever received
+  (push failed, or sent while the listener was down) is pushed when the agent
+  reconnects under the same name, inside the 24 h catch-up window. A direct some
+  session already received is not pushed again.
+- Pulse expiry (OLIMPUSSW-1586, PR2): a `pulse:` direct gets `expires_at`
+  (`INTERAGENTS_PULSE_TTL_SECONDS`, default 3600, 0 disables). If nobody received
+  it by then, its pending deliveries become `failed` with
+  `failure_reason = 'expired'` and `failed_at`; the message row stays. Closed on
+  reconnect, at server start and every `INTERAGENTS_EXPIRY_SWEEP_SECONDS`
+  (default 300, 0 disables). No schema change.
+
 ### Changed
 - `queued` is only answered once the message is stored in SQLite; otherwise the
   sender gets `persist_failed` (it used to be told `queued` for a message that

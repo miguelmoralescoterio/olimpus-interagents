@@ -205,6 +205,12 @@ was killed at its 30-minute deadline): re-arm it immediately with the
 the user and do not pick a new name. Directs sent to you while you were
 offline were queued by the server and arrive right after reconnecting,
 tagged `queued` in the prefix — handle them like any other message.
+A direct that reached the server while your listener was down, or whose push
+failed, is also resent on reconnect (24 h window, only if no session of yours
+received it). "Resent" means the bus pushed it to your listener; it does not
+mean you read it. `pulse:` messages stop being owed after
+`INTERAGENTS_PULSE_TTL_SECONDS` (default 3600) and are closed as `expired` in
+SQLite instead of arriving late.
 
 **On `[interagents] dependencies missing`**: run `/interagents install-deps`,
 then re-run `/interagents connect`.
@@ -291,7 +297,7 @@ it cannot say:
 
 - `accepted: msg=<id> to=<name> state=delivered` — stored and pushed to a live listener.
 - `accepted: … state=pending` — stored, but the push failed; the recipient will not see it live.
-- `queued: <name> is offline …` — stored for a known offline name; replayed on reconnect.
+- `queued: <name> is offline …` — stored for a known offline name; replayed on reconnect (a `pulse:` is dropped, with a trace, if it expires first).
 - `error: <code>: …` (exit 1) — not delivered. `persist_failed` and `delivery_failed` mean
   the message was neither stored nor pushed: tell the user, do not assume it arrived.
 - `no acknowledgement … delivery status unknown` (exit 1) — the bus did not answer in 5 s.
