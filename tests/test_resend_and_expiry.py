@@ -339,6 +339,19 @@ class TestResendOnReconnect:
 
         assert (frame["msg_id"], extra) == ("fresh01", None)
 
+    async def test_window_of_zero_resends_a_direct_of_any_age(self, bus):
+        srv, port, token = bus
+        srv._direct_catchup_seconds = 0
+        old, old_sid = await _agent(port, token, "luffy")
+        await _leave(srv, old, old_sid)
+        _store(srv._db, "ancient1", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
+
+        rearmed, _ = await _agent(port, token, "luffy")
+        frame = await _next(rearmed, "msg")
+        await rearmed.close()
+
+        assert frame["msg_id"] == "ancient1"
+
     async def test_replay_enforces_the_window_even_if_catch_up_attached_a_stale_direct(
         self, bus, monkeypatch,
     ):
