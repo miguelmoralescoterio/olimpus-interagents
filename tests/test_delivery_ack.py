@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from argparse import Namespace
+from types import SimpleNamespace
 
 import pytest
 import websockets
@@ -349,6 +350,30 @@ class TestSendOutcomeText:
         self, welcome, supported,
     ):
         assert send.acks_supported(welcome) is supported
+
+
+class TestAckTransportFailures:
+    async def test_a_sender_that_hung_up_does_not_break_the_accepted_ack(self, bus):
+        srv, _, _ = bus
+
+        class _HungUpSocket:
+            async def send(self, _data):
+                raise websockets.ConnectionClosed(None, None)
+
+        state = SimpleNamespace(capabilities=frozenset(ACCEPTED), ws=_HungUpSocket())
+
+        result = await srv._send_accepted(
+            state, {"msg_id": "m1", "to": "luffy"}, "delivered", True,
+        )
+
+        assert result is None
+
+    async def test_a_zero_budget_settles_as_no_outcome_without_reading_the_socket(self):
+        class _UnreadSocket:
+            async def recv(self):
+                raise AssertionError("the socket must not be read with no time left")
+
+        assert await send._next_outcome(_UnreadSocket(), 0) is None
 
 
 class _FakeBus:
