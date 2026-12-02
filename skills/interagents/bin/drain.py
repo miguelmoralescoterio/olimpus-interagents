@@ -25,7 +25,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from bin import discover, shared, storage
+from bin import bootstrap, discover, shared
 
 
 def _cursor_path(state: dict) -> Path:
@@ -98,36 +98,31 @@ def _format_msg(msg: dict) -> str:
 
 
 def _drain_sqlite(state: dict, limit: int, mark_read: bool) -> int:
-    if not storage.sqlite_enabled():
-        return 0
-    db = storage.db_path()
-    if not db.exists():
-        return 0
+    """Print what this session owes: its own pending deliveries plus whatever is
+    filed under its name that no session received yet (the by-name inbox)."""
     try:
-        conn = storage.connect(db)
-    except Exception:
+        store = bootstrap.open_existing_store()
+    except Exception as e:
+        print(f"interagents: message store unavailable, using the log: {e}", file=sys.stderr)
+        return 0
+    if store is None:
         return 0
     emitted = 0
+    session_id = state.get("session_id", "")
     try:
-        rows = storage.drain_pending(
-            conn,
-            session_id=state.get("session_id", ""),
-            limit=limit,
-            include_delivered=False,
-        )
         now = datetime.now(tz=timezone.utc).isoformat()
+        rows = store.pending_inbox(
+            session_id=session_id, name=state.get("name", ""), now=now, limit=limit,
+        )
         for row in rows:
             print(_format_msg(_payload_from_sqlite_row(row)), flush=True)
             emitted += 1
             if mark_read:
-                storage.mark_delivered(
-                    conn,
-                    message_id=row["id"],
-                    session_id=state.get("session_id", ""),
-                    delivered_at=now,
+                store.mark_delivered(
+                    message_id=row["id"], session_id=session_id, delivered_at=now,
                 )
     finally:
-        conn.close()
+        store.close()
     return emitted
 
 

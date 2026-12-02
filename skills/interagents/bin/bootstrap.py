@@ -8,16 +8,14 @@ store: a typo must not leave the bus writing somewhere nobody expects.
 from __future__ import annotations
 
 import os
-from typing import Callable
-
 from bin import storage
 from bin.ports import MessageStore, StoreConfigError
 
 STORE_ENV = "INTERAGENTS_STORE"
 DEFAULT_STORE = "sqlite"
 
-ADAPTERS: dict[str, Callable[[], MessageStore]] = {
-    "sqlite": storage.SqliteMessageStore.open,
+ADAPTERS: dict[str, type[storage.SqliteMessageStore]] = {
+    "sqlite": storage.SqliteMessageStore,
 }
 
 
@@ -30,5 +28,13 @@ def store_kind() -> str:
     return kind
 
 
-def open_store() -> MessageStore:
-    return ADAPTERS[store_kind()]()
+def open_store(*, force: bool = False) -> MessageStore:
+    """The active store. `force` opens it even if runtime persistence is off
+    (an explicit export is an inspection, not runtime persistence)."""
+    return ADAPTERS[store_kind()].open(force=force)
+
+
+def open_existing_store() -> MessageStore | None:
+    """The active store for a reader (a CLI): None when none is enabled or
+    present yet, never a new empty one."""
+    return ADAPTERS[store_kind()].open_if_present()

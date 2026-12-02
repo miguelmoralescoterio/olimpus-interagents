@@ -111,7 +111,10 @@ def test_import_of_the_package_itself_or_a_lower_layer_is_accepted(clean_tree, s
 ADAPTER_REACH = "adapter 'storage' is only reachable through the composition root"
 
 
-@pytest.mark.parametrize("module", ["server", "ports", "policy", "client", "spawn", "loop"])
+@pytest.mark.parametrize(
+    "module",
+    ["server", "ports", "policy", "client", "spawn", "loop", "drain", "mcp_stdio", "state"],
+)
 @pytest.mark.parametrize("source", [
     "from bin import storage\n",
     "from bin.storage import SqliteMessageStore\n",
@@ -127,11 +130,17 @@ def test_the_server_and_every_other_module_cannot_import_the_storage_adapter(
     assert violations == [f"{module}: {ADAPTER_REACH}"]
 
 
-@pytest.mark.parametrize("module", ["bootstrap", "drain", "mcp_stdio", "state"])
-def test_the_composition_root_and_the_listed_clis_may_import_the_storage_adapter(
-    clean_tree, module,
-):
-    _core(clean_tree, module, "from bin import storage\n")
+def test_only_the_composition_root_may_import_the_storage_adapter(clean_tree):
+    _core(clean_tree, "bootstrap", "from bin import storage\n")
+
+    assert gate.check(clean_tree) == []
+    assert gate.RESTRICTED_MODULES == {"storage": frozenset({"bootstrap"})}
+
+
+@pytest.mark.parametrize("module", ["drain", "mcp_stdio", "state"])
+def test_the_clis_reach_the_store_through_the_composition_root(clean_tree, module):
+    _core(clean_tree, module, "from bin import bootstrap, shared\n")
+    _core(clean_tree, "loop", "from bin import drain\n")
 
     assert gate.check(clean_tree) == []
 

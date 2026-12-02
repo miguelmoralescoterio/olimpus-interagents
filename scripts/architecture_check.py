@@ -4,8 +4,8 @@ Rules:
 - core modules only import core modules from a strictly lower layer, which
   also rules out import cycles; every core module must be assigned a layer;
 - the core never imports an agent adapter;
-- the storage adapter is imported only by the composition root (`bootstrap`) and
-  the CLIs listed in RESTRICTED_MODULES, never by the server or a port;
+- the storage adapter is imported only by the composition root (`bootstrap`);
+  the server and the CLIs (drain, state, mcp_stdio) reach it through the port;
 - persistence libraries are reachable only through their owning module;
 - the Codex plugin bundle links to the core runtime instead of copying it, so
   it cannot drift (a symlink is followed when reading, so byte-comparing a
@@ -34,25 +34,24 @@ LAYERS = {
     "bootstrap": 2,
     "client": 2,
     "disconnect": 2,
-    "drain": 2,
     "interagents": 2,
     "list": 2,
-    "mcp_stdio": 2,
     "send": 2,
     "server": 3,
-    "state": 2,
-    "loop": 3,
+    "drain": 3,
+    "mcp_stdio": 3,
+    "state": 3,
+    "loop": 4,
 }
 ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
 RESTRICTED_LIBRARIES = {
     "sqlite3": frozenset({"storage"}),
     "websockets": frozenset({"client", "list", "send", "server"}),
 }
-# Adapters are reached through the composition root. The server and the ports
-# never import one; the CLIs below still open the SQLite adapter themselves and
-# are listed so the exception is visible (they move behind the port in PR4).
+# Adapters are reached only through the composition root. The server, the CLIs
+# and the ports get a `MessageStore` from `bootstrap`; none imports an adapter.
 RESTRICTED_MODULES = {
-    "storage": frozenset({"bootstrap", "drain", "mcp_stdio", "state"}),
+    "storage": frozenset({"bootstrap"}),
 }
 LINKED_PATHS = ("bin", "requirements.txt")
 

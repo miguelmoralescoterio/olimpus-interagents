@@ -62,6 +62,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     conn.execute("pragma journal_mode = wal")
     conn.execute("pragma synchronous = normal")
     migrate(conn)
+    ensure_inbox(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -130,6 +131,28 @@ def migrate(conn: sqlite3.Connection) -> None:
         _migrate_002(conn)
     if current < SCHEMA_VERSION:
         conn.execute(f"pragma user_version = {SCHEMA_VERSION}")
+
+
+def ensure_inbox(conn: sqlite3.Connection) -> None:
+    """Create the by-name inbox. Additive and idempotent, deliberately outside
+    `user_version`: a server that predates it never reads the table, so it keeps
+    opening a database that already has it (rollback = run the old build)."""
+    conn.executescript(
+        """
+        create table if not exists inbox (
+          message_id text not null references messages(id) on delete cascade,
+          recipient_name text not null,
+          accepted_at text not null,
+          delivered_at text,
+          acked_at text,
+          replied_at text,
+          expires_at text,
+          primary key (message_id, recipient_name)
+        );
+        create index if not exists idx_inbox_recipient_open
+          on inbox(recipient_name, delivered_at);
+        """
+    )
 
 
 def _migrate_001(conn: sqlite3.Connection) -> None:
@@ -426,6 +449,15 @@ def store_message(
                 """,
                 (message_id, recipient),
             )
+        if scope == "direct" and to_name:
+            conn.execute(
+                """
+                insert or ignore into inbox (
+                  message_id, recipient_name, accepted_at, expires_at
+                ) values (?, ?, ?, ?)
+                """,
+                (message_id, to_name, created_at, expires_at),
+            )
 
 
 def drain_pending(
@@ -467,6 +499,7 @@ def mark_delivered(
     session_id: str,
     delivered_at: str,
 ) -> bool:
+    _adopt_inbox_delivery(conn, message_id, session_id)
     cur = conn.execute(
         """
         update message_deliveries
@@ -480,8 +513,87 @@ def mark_delivered(
         """,
         (delivered_at, message_id, session_id),
     )
+    if cur.rowcount > 0:
+        _note_inbox(conn, message_id, delivered_at=delivered_at)
     conn.commit()
     return cur.rowcount > 0
+
+
+def ack_delivery(
+    conn: sqlite3.Connection,
+    *,
+    message_id: str,
+    session_id: str,
+    acked_at: str,
+) -> bool:
+    """Record that the client process printed the message (never that the model read it).
+
+    The delivery becomes `delivered` (a `read` one is not downgraded) and the
+    inbox row gets `delivered_at` and `acked_at`. Returns False when this
+    session has no delivery of the message and may not adopt one.
+    """
+    _adopt_inbox_delivery(conn, message_id, session_id)
+    cur = conn.execute(
+        """
+        update message_deliveries
+        set delivery_state = case
+              when delivery_state = 'pending' then 'delivered'
+              else delivery_state
+            end,
+            delivered_at = coalesce(delivered_at, ?)
+        where message_id = ?
+          and session_id = ?
+          and delivery_state in ('pending', 'delivered', 'read')
+        """,
+        (acked_at, message_id, session_id),
+    )
+    if cur.rowcount > 0:
+        _note_inbox(conn, message_id, delivered_at=acked_at, acked_at=acked_at)
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def _adopt_inbox_delivery(conn: sqlite3.Connection, message_id: str, session_id: str) -> None:
+    """Give a session the delivery of a message filed under its name.
+
+    A message queued for `kanon` is stored against the session that held the
+    name then. A later session with the same name finds it in the inbox but owns
+    no delivery row yet; only a session registered under the inbox's recipient
+    name may adopt it.
+    """
+    conn.execute(
+        """
+        insert or ignore into message_deliveries (
+          message_id, session_id, delivery_state, disposition
+        )
+        select i.message_id, s.id, 'pending', 'none'
+        from inbox i
+        join sessions s on s.name = i.recipient_name
+        where i.message_id = ? and s.id = ?
+        """,
+        (message_id, session_id),
+    )
+
+
+def _note_inbox(
+    conn: sqlite3.Connection,
+    message_id: str,
+    *,
+    delivered_at: str | None = None,
+    acked_at: str | None = None,
+    replied_at: str | None = None,
+) -> None:
+    """Stamp the inbox row once: an earlier timestamp is never overwritten."""
+    conn.execute(
+        """
+        update inbox
+        set delivered_at = coalesce(delivered_at, ?),
+            acked_at = coalesce(acked_at, ?),
+            replied_at = coalesce(replied_at, ?)
+        where message_id = ?
+        """,
+        (delivered_at, acked_at, replied_at, message_id),
+    )
 
 
 def mark_transport_failed(
@@ -536,6 +648,7 @@ def mark_read(
     session_id: str,
     read_at: str,
 ) -> bool:
+    _adopt_inbox_delivery(conn, message_id, session_id)
     cur = conn.execute(
         """
         update message_deliveries
@@ -548,6 +661,8 @@ def mark_read(
         """,
         (read_at, read_at, message_id, session_id),
     )
+    if cur.rowcount > 0:
+        _note_inbox(conn, message_id, delivered_at=read_at)
     conn.commit()
     return cur.rowcount > 0
 
@@ -570,6 +685,7 @@ def mark_disposition(
         "skipped": "skipped_at",
         "failed": "failed_at",
     }[disposition]
+    _adopt_inbox_delivery(conn, message_id, session_id)
     sql = f"""
         update message_deliveries
         set delivery_state = case
@@ -596,6 +712,11 @@ def mark_disposition(
             session_id,
         ),
     )
+    if cur.rowcount > 0:
+        _note_inbox(
+            conn, message_id, delivered_at=changed_at,
+            replied_at=changed_at if disposition == "replied" else None,
+        )
     conn.commit()
     return cur.rowcount > 0
 
@@ -649,8 +770,10 @@ def catch_up_direct(
     a pending delivery under the new session_id for each such message,
     without touching the old (dead) delivery row.
 
-    Messages already consumed by any session (`delivery_state = 'read'`) are
-    skipped, and `since` bounds the lookback window (queued messages are exempt:
+    Messages some session already received (`delivered` or `read`) are skipped,
+    queued ones included: a received `queued` message is not pushed again by
+    every new session. A push an ack-capable client never acknowledged stays
+    `pending`, so it is still owed. `since` bounds the lookback window and `since` bounds the lookback window (queued messages are exempt:
     they must survive however long the recipient stays offline). Without both
     guards every
     reconnect re-attached the whole unread history to the new session_id,
@@ -667,7 +790,7 @@ def catch_up_direct(
             where m.scope = 'direct'
               and m.to_name = ?
               and d.session_id != ?
-              and d.delivery_state in ('pending', 'delivered')
+              and d.delivery_state = 'pending'
               and (m.created_at >= ? or m.kind = ?)
               and not exists (
                     select 1 from message_deliveries d2
@@ -675,7 +798,7 @@ def catch_up_direct(
                   )
               and not exists (
                     select 1 from message_deliveries d3
-                    where d3.message_id = m.id and d3.delivery_state = 'read'
+                    where d3.message_id = m.id and d3.delivery_state in ('delivered', 'read')
                   )
             """,
             (name, session_id, since or "", QUEUED_KIND, session_id),
@@ -723,7 +846,8 @@ def pending_replay_for_session(
 
     Two kinds qualify: offline-queued messages (any age) and plain directs that
     no session ever received (`delivered`/`read`) and that fall inside `since`.
-    A direct already received by some session is never pushed again.
+    Whatever some session already received (`delivered`/`read`) is never pushed
+    again, queued messages included.
     """
     return list(
         conn.execute(
@@ -734,23 +858,89 @@ def pending_replay_for_session(
             where d.session_id = ?
               and d.delivery_state = 'pending'
               and (m.expires_at is null or m.expires_at >= ?)
+              and not exists (
+                    select 1 from message_deliveries d2
+                    where d2.message_id = m.id
+                      and d2.delivery_state in ('delivered', 'read')
+                  )
               and (
                     m.kind = ?
-                    or (
-                        m.kind = 'direct'
-                        and m.scope = 'direct'
-                        and m.created_at >= ?
-                        and not exists (
-                              select 1 from message_deliveries d2
-                              where d2.message_id = m.id
-                                and d2.delivery_state in ('delivered', 'read')
-                            )
-                    )
+                    or (m.kind = 'direct' and m.scope = 'direct' and m.created_at >= ?)
                   )
             order by m.created_at asc, m.seq asc
             limit ?
             """,
             (session_id, now, QUEUED_KIND, since, max(1, limit)),
+        )
+    )
+
+
+def pending_inbox(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    name: str,
+    now: str,
+    limit: int = 50,
+) -> list[sqlite3.Row]:
+    """What a session still has to drain: its own pending deliveries (broadcasts
+    included) plus the messages filed under its name that nobody received yet,
+    expired ones excluded. Each branch starts from an indexed side table."""
+    return list(
+        conn.execute(
+            """
+            select m.* from messages m
+            join message_deliveries d on d.message_id = m.id
+            where d.session_id = ?
+              and d.delivery_state = 'pending'
+              and (m.expires_at is null or m.expires_at >= ?)
+            union
+            select m.* from messages m
+            join inbox i on i.message_id = m.id
+            where i.recipient_name = ?
+              and i.delivered_at is null
+              and (m.expires_at is null or m.expires_at >= ?)
+            order by created_at asc, seq asc
+            limit ?
+            """,
+            (session_id, now, name, now, max(1, limit)),
+        )
+    )
+
+
+def inbox_for_name(
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    now: str,
+    limit: int = 100,
+) -> list[sqlite3.Row]:
+    """The inbox of `name`, newest first, with where each message stands.
+
+    `state` is one of accepted (stored, not received), delivered (pushed, no
+    ack), acked (the client process printed it: not proof the model read it),
+    processed (answered with `done:`/`answer:`) or expired (lapsed unreceived;
+    the row stays as the trace). Message text is not part of the listing.
+    """
+    return list(
+        conn.execute(
+            """
+            select i.message_id, m.from_name, m.from_agent, m.created_at,
+                   i.accepted_at, i.delivered_at, i.acked_at, i.replied_at, i.expires_at,
+                   case
+                     when i.replied_at is not null then 'processed'
+                     when i.acked_at is not null then 'acked'
+                     when i.delivered_at is not null then 'delivered'
+                     when i.expires_at is not null and i.expires_at < ? then 'expired'
+                     else 'accepted'
+                   end as state
+            from inbox i
+            join messages m on m.id = i.message_id
+            where i.recipient_name = ?
+            order by i.accepted_at desc, m.seq desc
+            limit ?
+            """,
+            (now, name, max(1, limit)),
         )
     )
 
@@ -911,8 +1101,18 @@ class SqliteMessageStore:
         self.connection = connection
 
     @classmethod
-    def open(cls, path: Path | None = None) -> "SqliteMessageStore":
-        return cls(connect(path))
+    def open(cls, path: Path | None = None, *, force: bool = False) -> "SqliteMessageStore":
+        return cls(connect(path, force=force))
+
+    @classmethod
+    def open_if_present(cls) -> "SqliteMessageStore | None":
+        """Open the existing database; None when persistence is off or none exists.
+
+        A reader (a CLI) must not create the database it is asking about.
+        """
+        if not sqlite_enabled() or not db_path().exists():
+            return None
+        return cls.open()
 
     def close(self) -> None:
         self.connection.close()
@@ -1026,6 +1226,53 @@ class SqliteMessageStore:
     def mark_read(self, *, message_id: str, session_id: str, read_at: str) -> bool:
         return mark_read(
             self.connection, message_id=message_id, session_id=session_id, read_at=read_at,
+        )
+
+    def ack_delivery(self, *, message_id: str, session_id: str, acked_at: str) -> bool:
+        return ack_delivery(
+            self.connection, message_id=message_id, session_id=session_id, acked_at=acked_at,
+        )
+
+    def mark_disposition(
+        self,
+        *,
+        message_id: str,
+        session_id: str,
+        disposition: str,
+        changed_at: str,
+        reply_message_id: str | None = None,
+        failure_reason: str | None = None,
+    ) -> bool:
+        return mark_disposition(
+            self.connection, message_id=message_id, session_id=session_id,
+            disposition=disposition, changed_at=changed_at,
+            reply_message_id=reply_message_id, failure_reason=failure_reason,
+        )
+
+    def pending_inbox(
+        self, *, session_id: str, name: str, now: str, limit: int = 50,
+    ) -> list[dict[str, object]]:
+        rows = pending_inbox(
+            self.connection, session_id=session_id, name=name, now=now, limit=limit,
+        )
+        return [dict(row) for row in rows]
+
+    def inbox_for_name(
+        self, *, name: str, now: str, limit: int = 100,
+    ) -> list[dict[str, object]]:
+        return [dict(row) for row in inbox_for_name(
+            self.connection, name=name, now=now, limit=limit,
+        )]
+
+    def get_message(self, *, message_id: str) -> dict[str, object] | None:
+        row = get_message(self.connection, message_id=message_id)
+        return None if row is None else dict(row)
+
+    def export_state(
+        self, *, table: str = "all", limit: int = 1000, include_text: bool = False,
+    ) -> dict[str, object]:
+        return export_state(
+            self.connection, table=table, limit=limit, include_text=include_text,
         )
 
     def apply_reply_disposition(

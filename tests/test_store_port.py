@@ -59,10 +59,12 @@ def _direct(store, message_id, *, session="luffy-old", to_name="luffy",
 class TestAdapterConformance:
     def test_the_port_lists_the_methods_the_server_needs(self):
         assert PORT_METHODS == [
-            "apply_reply_disposition", "catch_up_broadcasts", "catch_up_direct", "close",
-            "expire_undelivered", "latest_session_for_name", "mark_delivered", "mark_read",
-            "mark_session_disconnected", "mark_stale_sessions", "pending_replay_for_session",
-            "purge_expired", "store_message", "touch_session", "upsert_session",
+            "ack_delivery", "apply_reply_disposition", "catch_up_broadcasts",
+            "catch_up_direct", "close", "expire_undelivered", "export_state", "get_message",
+            "inbox_for_name", "latest_session_for_name", "mark_delivered", "mark_disposition",
+            "mark_read", "mark_session_disconnected", "mark_stale_sessions", "pending_inbox",
+            "pending_replay_for_session", "purge_expired", "store_message", "touch_session",
+            "upsert_session",
         ]
 
     @pytest.mark.parametrize("method", PORT_METHODS)

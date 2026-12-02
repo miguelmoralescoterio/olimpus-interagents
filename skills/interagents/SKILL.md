@@ -118,6 +118,7 @@ When the user invokes `/interagents [args]`, parse `args` to dispatch:
 | `/interagents status`                       | Show this session's connection state.                             |
 | `/interagents drain [--limit N]`            | Print pending log-backed messages for hosts without live stdout.  |
 | `/interagents loop [--interval-seconds N]`  | Periodically drain for hosts without monitor/hook delivery.       |
+| `/interagents inbox [--name N]`             | List the by-name inbox: where each message stands (no text).      |
 | `/interagents get-message <msg-id>`         | Print one persisted SQLite message.                               |
 | `/interagents export [--table ...]`         | Export persisted state as redacted JSON.                          |
 | `/interagents mark-read <msg-id>`           | Mark a received message as read.                                  |
@@ -157,7 +158,9 @@ Works the same whether the skill is installed as part of the plugin
    ```
    `Monitor` has a hard 30-minute cap (larger `timeout_ms` values are
    clamped) and no `persistent` option. `--label claude` marks the session
-   as a live stdout monitor, so every pushed line counts as read.
+   as a live stdout monitor. A listener that acknowledges (see "What a
+   delivery state proves" below) is marked `delivered`, never `read`; only an
+   older listener without `ack` still has every pushed line counted as read.
    Don't pass `--port` or `--idle-shutdown-minutes`. `client.py` resolves
    them with this precedence (highest first):
    1. CLI arg (wins if passed)
@@ -211,6 +214,34 @@ received it). "Resent" means the bus pushed it to your listener; it does not
 mean you read it. `pulse:` messages stop being owed after
 `INTERAGENTS_PULSE_TTL_SECONDS` (default 3600) and are closed as `expired` in
 SQLite instead of arriving late.
+
+### What a delivery state proves
+
+The bus keeps, per message and recipient name, an inbox row with four
+timestamps. Each one is a different fact; do not read one as the next.
+
+| State | What happened | What it does NOT prove |
+|---|---|---|
+| `accepted` | The server stored the message. | That anyone received it. |
+| `delivered` | The message was pushed (a listener without `ack`) or acknowledged. | That the listener printed it, unless it is also `acked`. |
+| `acked` | The listener **process** received the message, printed it to its stdout and flushed. The `client.py` listener does this automatically and sends `{"op":"ack","msg_id":…}`. | **That the model read or processed it.** An ack only means the process got it. |
+| `processed` | The recipient answered with `done:`/`answer:` (or `mark-replied`). | — |
+| `expired` | A `pulse:` nobody received lapsed. The row stays as the trace; it is not deleted. | — |
+
+`read` is reserved for a listener that cannot ack (an older client): there the
+push itself is counted as read. For a listener that acks, a Claude push is only
+`delivered`: whether the model processed the message is answered by `processed`,
+not by `acked`.
+
+A push that was never acknowledged stays owed and is pushed again on reconnect
+(the listener shows each `msg_id` only once). Whatever some session of your name
+already received is not pushed again, `queued` messages included. `drain` also
+returns what is filed under your name for an older session of it.
+
+A name held by a connection that no longer answers (no pong within
+`INTERAGENTS_ZOMBIE_PROBE_SECONDS`, default 3; 0 turns it off) is released to the
+live client that asks for it, with a warning in the server log, instead of
+sending that client to `<name>-2`.
 
 **On `[interagents] dependencies missing`**: run `/interagents install-deps`,
 then re-run `/interagents connect`.

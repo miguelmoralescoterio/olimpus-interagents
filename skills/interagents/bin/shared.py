@@ -43,7 +43,12 @@ LEGACY_ERROR_WAIT_S = 1.0
 # Optional protocol features, negotiated in hello/welcome so that clients and
 # servers of different versions keep working.
 CAP_ACCEPTED = "accepted"
-SERVER_CAPABILITIES = (CAP_ACCEPTED,)
+# A listener that sends `ack` once it has printed a message to its stdout. The
+# ack means "this process received it", never "the model processed it".
+CAP_ACK = "ack"
+SERVER_CAPABILITIES = (CAP_ACCEPTED, CAP_ACK)
+SENDER_CAPABILITIES = (CAP_ACCEPTED,)
+LISTENER_CAPABILITIES = (CAP_ACK,)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

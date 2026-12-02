@@ -6,6 +6,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- By-name inbox, client ack and zombie names (OLIMPUSSW-1586, PR4; decision D3/D4).
+  - `inbox(message_id, recipient_name, accepted_at, delivered_at, acked_at,
+    replied_at, expires_at)`: filed by `store_message` for every direct message.
+    Additive and idempotent (`create table if not exists`), **no `user_version`
+    bump**: an older server never reads it and keeps opening the database.
+    Rollback = run the previous build; the extra table is inert.
+  - `ack` capability (hello/welcome): `client.py` offers it, sends `{"op":"ack","msg_id"}`
+    after printing, and shows each `msg_id` once. The server marks an acked delivery
+    `delivered` (never `read`) and stamps `acked_at`. An old listener, or an old
+    server, keeps the legacy behaviour. `SKILL.md` states what an ack does not prove:
+    that the model read the message.
+  - `drain` returns what is filed under the listener's name for an older session of
+    it; `state.py inbox` lists the states (no text). The storage port gained
+    `ack_delivery`, `pending_inbox`, `inbox_for_name`, `get_message`, `mark_disposition`
+    and `export_state`; `drain`, `state` and `mcp_stdio` use it instead of opening SQLite.
+  - A name held by a connection that does not answer a ping within
+    `INTERAGENTS_ZOMBIE_PROBE_SECONDS` (default 3, 0 = off) is released to the live
+    client that asks for it; the eviction is logged and the old session is closed.
 - Storage port (OLIMPUSSW-1586, PR4a): `bin/ports.py` defines `MessageStore`, what the
   server needs from a store; `storage.SqliteMessageStore` is the SQLite adapter and
   `bin/bootstrap.py` the only place that picks one (`INTERAGENTS_STORE`, default
@@ -14,8 +32,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `bin/policy.py` (re-exported by `storage`). No behavior change on the wire or in
   the database; no schema change.
 - `make architecture-check` now also fails when the server, a port or any module
-  outside `bootstrap` and the three CLIs that still open SQLite directly
-  (`drain`, `mcp_stdio`, `state`) imports the storage adapter.
+  outside `bootstrap` imports the storage adapter (the exception that listed
+  `drain`, `mcp_stdio` and `state` is gone).
 - `accepted` acknowledgement to the sender (OLIMPUSSW-1586, PR1), negotiated by
   `capabilities` in hello/welcome: `state=delivered|pending|broadcast` plus
   `persisted`. Senders that do not opt in keep the old contract.
@@ -41,6 +59,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (default 300, 0 disables). No schema change.
 
 ### Changed
+- Failure 6 (OLIMPUSSW-1586, PR4): a `queued` message some session already received
+  (`delivered`/`read`) is no longer re-attached and pushed again by every new session;
+  a push that was never acknowledged stays `pending` and is still owed. Replay and
+  `catch_up_direct` now apply the same rule to `queued` as to plain directs.
+- `send.py` offers only the `accepted` capability in hello (it never listens).
 - `queued` is only answered once the message is stored in SQLite; otherwise the
   sender gets `persist_failed` (it used to be told `queued` for a message that
   was lost).
