@@ -79,6 +79,15 @@ class TestInboxFiling:
 
         assert _inbox_row(store, "b1") is None
 
+    def test_a_broadcast_that_names_a_recipient_is_still_not_filed(self, store):
+        store.store_message(
+            message_id="b2", kind="broadcast", from_session_id="milk-1", from_name="milk",
+            from_agent="claude", text="all", created_at=T0, recipients=["luffy-old"],
+            to_name="luffy",
+        )
+
+        assert _inbox_row(store, "b2") is None
+
     def test_a_direct_without_a_recipient_name_is_not_filed(self, store):
         _direct(store, "anon", to_name="")
 
@@ -379,3 +388,24 @@ class TestReceivedQueuedIsNotPushedAgain:
         attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
 
         assert (attached, _delivery(store, "q1", "luffy-1")) == (1, ("pending", None))
+
+    def test_a_queued_message_a_sibling_session_received_is_not_reattached_to_a_third(self, store):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+        assert store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START) == 1
+        store.mark_delivered(message_id="q1", session_id="luffy-2", delivered_at=T1)
+
+        attached = store.catch_up_direct(session_id="luffy-3", name="luffy", since=WINDOW_START)
+
+        assert attached == 0
+        assert _delivery(store, "q1", "luffy-3") is None
+
+    def test_a_failed_delivery_is_not_reattached(self, store):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+        store.connection.execute(
+            "update message_deliveries set delivery_state = 'failed' where message_id = 'q1'"
+        )
+
+        attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
+
+        assert attached == 0
+        assert _delivery(store, "q1", "luffy-2") is None
