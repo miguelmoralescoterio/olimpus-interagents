@@ -6,6 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `accepted` acknowledgement to the sender (OLIMPUSSW-1586, PR1), negotiated by
+  `capabilities` in hello/welcome: `state=delivered|pending|broadcast` plus
+  `persisted`. Senders that do not opt in keep the old contract.
+- `persist_failed` and `delivery_failed` error codes.
+- Timeouts for `send.py` and `list.py` (connect, hello, reply: 5 s).
 - Test isolation guard (OLIMPUSSW-1586): the suite runs with a temporary `HOME`
   and data dir, refuses the live bus port, and aborts if isolation fails.
 - `make coverage` and `make coverage-diff` (98.5% on changed lines; new files
@@ -13,6 +18,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `make architecture-check`: core layering, adapter independence, persistence
   and transport libraries only in their owning modules, and a check that the
   Codex plugin `bin/` and `requirements.txt` stay symlinks to the core.
+
+### Changed
+- `queued` is only answered once the message is stored in SQLite; otherwise the
+  sender gets `persist_failed` (it used to be told `queued` for a message that
+  was lost).
+- An exact name that is known but offline now wins over a connected prefix
+  match (`kanon` no longer reaches `kanon-2`).
+- `send.py` prints `accepted: …` on success and exits 1 when an ack-capable bus
+  stays silent; against an older bus silence still means success.
+- A direct that is neither pushed nor stored is reported as `delivery_failed`
+  instead of silently succeeding.
 
 ## [0.1.6] - 2026-11-03
 

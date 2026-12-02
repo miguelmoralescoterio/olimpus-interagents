@@ -80,9 +80,10 @@ async def _run(args) -> int:
     try:
         ws = await websockets.connect(
             f"ws://{host}:{port}/", max_size=shared.WS_FRAME_CAP,
+            open_timeout=shared.CLIENT_CONNECT_TIMEOUT_S,
         )
-    except OSError as e:
-        print(f"connect failed: {e}", file=sys.stderr)
+    except (OSError, asyncio.TimeoutError) as e:
+        print(f"connect failed: {e or 'timed out'}", file=sys.stderr)
         return 1
 
     try:
@@ -98,7 +99,13 @@ async def _run(args) -> int:
             "nonce": state["nonce"],
             "token": token,
         }))
-        welcome_raw = await ws.recv()
+        try:
+            welcome_raw = await asyncio.wait_for(
+                ws.recv(), timeout=shared.CLIENT_REPLY_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            print(f"server did not answer hello within {shared.CLIENT_REPLY_TIMEOUT_S:g}s",
+                  file=sys.stderr)
+            return 1
         welcome = json.loads(welcome_raw)
         if welcome.get("op") == "error":
             code = welcome.get("code", "")
@@ -110,7 +117,13 @@ async def _run(args) -> int:
             print(f"hello error: {code}", file=sys.stderr)
             return 1
         await ws.send(json.dumps({"op": "list"}))
-        resp_raw = await ws.recv()
+        try:
+            resp_raw = await asyncio.wait_for(
+                ws.recv(), timeout=shared.CLIENT_REPLY_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            print(f"server did not answer list within {shared.CLIENT_REPLY_TIMEOUT_S:g}s",
+                  file=sys.stderr)
+            return 1
         resp = json.loads(resp_raw)
         if resp.get("op") != "list_ok":
             print(f"unexpected response: {resp}", file=sys.stderr)

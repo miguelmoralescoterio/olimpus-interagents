@@ -62,6 +62,7 @@ class ClientState:
     container_pid: int = 0
     container_kind: str = "unknown"
     container_title: str = ""
+    capabilities: frozenset = frozenset()
     since: datetime = field(default_factory=lambda: datetime.now(tz=timezone.utc))
 
 
@@ -310,6 +311,7 @@ class Server:
         container_title = payload.get("container_title", "")
         if not isinstance(container_title, str):
             container_title = ""
+        capabilities = self._negotiate_capabilities(payload.get("capabilities"))
         # Session_id and nonce must be strings if provided.
         sid_raw = payload.get("session_id")
         if sid_raw is not None and not isinstance(sid_raw, str):
@@ -356,6 +358,7 @@ class Server:
                         container_pid=container_pid_int,
                         container_kind=container_kind,
                         container_title=container_title,
+                        capabilities=capabilities,
                         nonce=nonce_raw,
                         ws=ws,
                     )
@@ -369,6 +372,7 @@ class Server:
                 "session_id": ctrl_state.session_id,
                 "assigned_name": listener_name,
                 "for_session": for_session,
+                "capabilities": list(shared.SERVER_CAPABILITIES),
             }))
             return ctrl_state
 
@@ -424,6 +428,7 @@ class Server:
                     container_pid=container_pid_int,
                     container_kind=container_kind[:40] or "unknown",
                     container_title=shared.sanitize_for_stdout(container_title)[:120],
+                    capabilities=capabilities,
                     nonce=nonce_raw,
                     ws=ws,
                 )
@@ -443,6 +448,7 @@ class Server:
             "op": "welcome",
             "session_id": sid,
             "assigned_name": name,
+            "capabilities": list(shared.SERVER_CAPABILITIES),
         }))
         await self._broadcast_event({"op": "peer_joined", "session_id": sid, "name": name},
                                     exclude=sid)
@@ -626,24 +632,92 @@ class Server:
                 return
             await self._send_error(state.ws, code, message, **extras)
             return
+        if await self._exact_offline_name_wins(state, target, target_state, text, in_reply_to):
+            return
+        msg = self._direct_message(
+            state, target_state.name, target_state.session_id, text, in_reply_to,
+        )
+        await self._deliver_direct(state, target_state, msg)
+
+    async def _exact_offline_name_wins(
+        self, state: ClientState, target: str, resolved: ClientState,
+        text: str, in_reply_to: Optional[str],
+    ) -> bool:
+        """An exact name that is known but offline beats a connected prefix match.
+
+        With `kanon` offline and `kanon-2` connected, a send to `kanon` used to
+        reach `kanon-2` through prefix resolution. A prefix is only a shortcut
+        for names that cannot be addressed exactly.
+        """
+        if target in (resolved.name, resolved.session_id):
+            return False
+        return await self._queue_for_offline(state, target, text, in_reply_to)
+
+    def _direct_message(
+        self, state: ClientState, to_name: str, to_session_id: str,
+        text: str, in_reply_to: Optional[str],
+    ) -> dict:
         msg = {
             "op": "msg",
             "msg_id": uuid.uuid4().hex[:8],
             "from": self._from_id_for(state),
             "from_name": state.name,
             "from_label": state.label,
-            "to": target_state.name,
-            "to_session_id": target_state.session_id,
+            "to": to_name,
+            "to_session_id": to_session_id,
             "text": text,
             "ts": datetime.now(tz=timezone.utc).isoformat(),
         }
         if in_reply_to:
             msg["in_reply_to_message_id"] = in_reply_to
+        return msg
+
+    async def _deliver_direct(self, state: ClientState, target: ClientState, msg: dict) -> None:
+        """Store, push and tell the sender what actually happened.
+
+        A message that was neither stored nor pushed is reported as an error:
+        the sender must never be left believing it was accepted.
+        """
         self._log_message(msg, kind="direct")
-        self._persist_message(msg, kind="direct", recipients=[target_state.session_id])
-        if await self._safe_send(target_state, msg):
-            self._mark_consumed(target_state, msg["msg_id"])
+        persisted = self._persist_message(msg, kind="direct", recipients=[target.session_id])
+        pushed = await self._safe_send(target, msg)
         self._last_activity = time.monotonic()
+        if pushed:
+            self._mark_consumed(target, msg["msg_id"])
+            await self._send_accepted(state, msg, "delivered", persisted)
+        elif persisted:
+            await self._send_accepted(state, msg, "pending", persisted)
+        else:
+            await self._send_error(
+                state.ws, shared.ErrorCode.DELIVERY_FAILED,
+                "recipient disconnected and the message could not be stored",
+            )
+
+    @staticmethod
+    def _negotiate_capabilities(offered) -> frozenset:
+        if not isinstance(offered, list):
+            return frozenset()
+        return frozenset(c for c in offered if c in shared.SERVER_CAPABILITIES)
+
+    async def _send_accepted(
+        self, state: ClientState, msg: dict, delivery: str, persisted: bool, **extras,
+    ) -> None:
+        """Tell an `accepted`-capable sender its message was taken. Senders that
+        did not opt in keep the historical contract (silence on success)."""
+        if shared.CAP_ACCEPTED not in state.capabilities:
+            return
+        frame = {
+            "op": "accepted",
+            "msg_id": msg["msg_id"],
+            "to": msg.get("to", ""),
+            "state": delivery,
+            "persisted": persisted,
+            **extras,
+        }
+        try:
+            await state.ws.send(json.dumps(frame))
+        except websockets.ConnectionClosed:
+            pass
 
     async def _handle_broadcast(self, state: ClientState, payload) -> None:
         text = payload.get("text", "")
@@ -693,14 +767,18 @@ class Server:
         if in_reply_to:
             msg["in_reply_to_message_id"] = in_reply_to
         self._log_message(msg, kind="broadcast")
-        self._persist_message(
+        persisted = self._persist_message(
             msg,
             kind="broadcast",
             recipients=[target.session_id for target in targets],
         )
+        reached = 0
         for target in targets:
-            await self._safe_send(target, msg)
+            reached += await self._safe_send(target, msg)
         self._last_activity = time.monotonic()
+        await self._send_accepted(
+            state, msg, "broadcast", persisted, recipients=len(targets), reached=reached,
+        )
 
     def _log_message(self, msg: dict, kind: str) -> None:
         """Single-writer JSONL log on the server side. Eliminates the
@@ -882,21 +960,16 @@ class Server:
             return False
         if last_sid is None:
             return False
-        msg = {
-            "op": "msg",
-            "msg_id": uuid.uuid4().hex[:8],
-            "from": self._from_id_for(state),
-            "from_name": state.name,
-            "from_label": state.label,
-            "to": target,
-            "to_session_id": last_sid,
-            "text": text,
-            "ts": datetime.now(tz=timezone.utc).isoformat(),
-        }
-        if in_reply_to:
-            msg["in_reply_to_message_id"] = in_reply_to
+        msg = self._direct_message(state, target, last_sid, text, in_reply_to)
         self._log_message(msg, kind=storage.QUEUED_KIND)
-        self._persist_message(msg, kind=storage.QUEUED_KIND, recipients=[last_sid])
+        # `queued` is a promise that the message will be replayed from SQLite,
+        # so it is only given once the row is really there.
+        if not self._persist_message(msg, kind=storage.QUEUED_KIND, recipients=[last_sid]):
+            await self._send_error(
+                state.ws, shared.ErrorCode.PERSIST_FAILED,
+                f"{target} is offline and the message could not be stored",
+            )
+            return True
         await state.ws.send(json.dumps({"op": "queued", "msg_id": msg["msg_id"], "to": target}))
         self._last_activity = time.monotonic()
         return True
@@ -977,9 +1050,10 @@ class Server:
         except Exception as e:
             log.warning("sqlite session heartbeat failed: %s", e)
 
-    def _persist_message(self, msg: dict, kind: str, recipients: list[str]) -> None:
+    def _persist_message(self, msg: dict, kind: str, recipients: list[str]) -> bool:
+        """Store the message in SQLite. True only when the row was committed."""
         if self._db is None:
-            return
+            return False
         try:
             storage.store_message(
                 self._db,
@@ -995,17 +1069,28 @@ class Server:
                 to_name=msg.get("to", ""),
                 in_reply_to_message_id=msg.get("in_reply_to_message_id"),
             )
-            if msg.get("in_reply_to_message_id"):
-                storage.apply_reply_disposition(
-                    self._db,
-                    original_message_id=msg["in_reply_to_message_id"],
-                    replying_session_id=msg["from"],
-                    reply_message_id=msg["msg_id"],
-                    reply_text=msg["text"],
-                    changed_at=msg["ts"],
-                )
         except Exception as e:
             log.warning("sqlite message persistence failed: %s", e)
+            return False
+        self._apply_reply_disposition(msg)
+        return True
+
+    def _apply_reply_disposition(self, msg: dict) -> None:
+        """Close the original delivery when `msg` answers it. A failure here
+        must not turn an already stored message into a failed one."""
+        if not msg.get("in_reply_to_message_id"):
+            return
+        try:
+            storage.apply_reply_disposition(
+                self._db,
+                original_message_id=msg["in_reply_to_message_id"],
+                replying_session_id=msg["from"],
+                reply_message_id=msg["msg_id"],
+                reply_text=msg["text"],
+                changed_at=msg["ts"],
+            )
+        except Exception as e:
+            log.warning("sqlite reply disposition failed: %s", e)
 
     @staticmethod
     def _env_float(key: str, *, default: float) -> float:

@@ -286,6 +286,19 @@ reply-send:  Bash("python3 <bin>/send.py --to <target> --text 'answer: <text>' -
 broadcast:   Bash("python3 <bin>/send.py --all --text '<text>'")
 ```
 
+`send.py` now reports what the bus did with the message, and exits non-zero when
+it cannot say:
+
+- `accepted: msg=<id> to=<name> state=delivered` — stored and pushed to a live listener.
+- `accepted: … state=pending` — stored, but the push failed; the recipient will not see it live.
+- `queued: <name> is offline …` — stored for a known offline name; replayed on reconnect.
+- `error: <code>: …` (exit 1) — not delivered. `persist_failed` and `delivery_failed` mean
+  the message was neither stored nor pushed: tell the user, do not assume it arrived.
+- `no acknowledgement … delivery status unknown` (exit 1) — the bus did not answer in 5 s.
+
+An exact name always wins over a prefix: sending to `kanon` while only `kanon-2` is
+connected queues for `kanon` instead of reaching `kanon-2`.
+
 Quote `<text>` carefully — single-quote it and escape single quotes via
 `'\''`. If the user's text contains backticks or `$()`, single-quoting
 preserves them.
