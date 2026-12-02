@@ -156,17 +156,16 @@ def test_connect_rejects_invalid_name_without_running_cli(monkeypatch):
 def test_mark_read_uses_current_session(monkeypatch):
     calls = []
 
-    class FakeConn:
+    class FakeStore:
         def close(self):
             calls.append(("close",))
 
+        def mark_read(self, **kwargs):
+            calls.append(("mark_read", kwargs))
+            return True
+
     monkeypatch.setattr(mcp_stdio, "_current_session_id", lambda: "s2")
-    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeConn())
-    monkeypatch.setattr(
-        mcp_stdio.storage,
-        "mark_read",
-        lambda conn, **kwargs: calls.append(("mark_read", kwargs)) or True,
-    )
+    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeStore())
 
     resp = mcp_stdio._handle({
         "jsonrpc": "2.0",
@@ -187,17 +186,16 @@ def test_mark_read_uses_current_session(monkeypatch):
 def test_mark_replied_sets_reply_message_id(monkeypatch):
     calls = []
 
-    class FakeConn:
+    class FakeStore:
         def close(self):
             pass
 
+        def mark_disposition(self, **kwargs):
+            calls.append(kwargs)
+            return True
+
     monkeypatch.setattr(mcp_stdio, "_current_session_id", lambda: "s2")
-    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeConn())
-    monkeypatch.setattr(
-        mcp_stdio.storage,
-        "mark_disposition",
-        lambda conn, **kwargs: calls.append(kwargs) or True,
-    )
+    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeStore())
 
     resp = mcp_stdio._handle({
         "jsonrpc": "2.0",
@@ -218,16 +216,14 @@ def test_get_message_labels_body_as_untrusted(monkeypatch):
     class FakeRow(dict):
         pass
 
-    class FakeConn:
+    class FakeStore:
         def close(self):
             pass
 
-    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeConn())
-    monkeypatch.setattr(
-        mcp_stdio.storage,
-        "get_message",
-        lambda conn, message_id: FakeRow({"id": message_id, "text": "peer says hi"}),
-    )
+        def get_message(self, message_id):
+            return FakeRow({"id": message_id, "text": "peer says hi"})
+
+    monkeypatch.setattr(mcp_stdio, "_with_db", lambda: FakeStore())
 
     resp = mcp_stdio._handle({
         "jsonrpc": "2.0",

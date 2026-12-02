@@ -77,6 +77,33 @@ class MessageStore(Protocol):
 
     def mark_read(self, *, message_id: str, session_id: str, read_at: str) -> bool: ...
 
+    def ack_delivery(self, *, message_id: str, session_id: str, acked_at: str) -> bool: ...
+
+    def mark_disposition(
+        self,
+        *,
+        message_id: str,
+        session_id: str,
+        disposition: str,
+        changed_at: str,
+        reply_message_id: str | None = None,
+        failure_reason: str | None = None,
+    ) -> bool: ...
+
+    def pending_inbox(
+        self, *, session_id: str, name: str, now: str, limit: int = 50,
+    ) -> list[Mapping[str, object]]: ...
+
+    def inbox_for_name(
+        self, *, name: str, now: str, limit: int = 100,
+    ) -> list[Mapping[str, object]]: ...
+
+    def get_message(self, *, message_id: str) -> Mapping[str, object] | None: ...
+
+    def export_state(
+        self, *, table: str = "all", limit: int = 1000, include_text: bool = False,
+    ) -> Mapping[str, object]: ...
+
     def apply_reply_disposition(
         self,
         *,

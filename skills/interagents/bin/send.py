@@ -67,7 +67,7 @@ async def _run(args) -> int:
             "for_session": for_session,
             "nonce": nonce,
             "token": token,
-            "capabilities": list(shared.SERVER_CAPABILITIES),
+            "capabilities": list(shared.SENDER_CAPABILITIES),
         }))
         try:
             welcome = json.loads(await asyncio.wait_for(

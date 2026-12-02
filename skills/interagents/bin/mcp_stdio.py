@@ -27,7 +27,7 @@ _SKILL_DIR = _BIN_DIR.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import discover, shared, storage
+from bin import bootstrap, discover, shared
 
 SERVER_NAME = "interagents"
 SERVER_VERSION = "0.1.0"
@@ -119,7 +119,7 @@ def _current_session_id() -> str:
 
 
 def _with_db() -> Any:
-    return storage.connect()
+    return bootstrap.open_store()
 
 
 def _mark_drained_messages_delivered(text: str) -> None:
@@ -127,21 +127,20 @@ def _mark_drained_messages_delivered(text: str) -> None:
         return
     try:
         session_id = _current_session_id()
-        conn = _with_db()
+        store = _with_db()
     except Exception:
         return
     try:
         for line in text.splitlines():
             match = MSG_ID_RE.match(line)
             if match:
-                storage.mark_delivered(
-                    conn,
+                store.mark_delivered(
                     message_id=match.group(1),
                     session_id=session_id,
                     delivered_at=_now(),
                 )
     finally:
-        conn.close()
+        store.close()
 
 
 def _tools() -> list[dict[str, Any]]:
@@ -359,11 +358,11 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "interagents_get_message":
         message_id = _require_str(args, "message_id")
-        conn = _with_db()
+        store = _with_db()
         try:
-            row = storage.get_message(conn, message_id=message_id)
+            row = store.get_message(message_id=message_id)
         finally:
-            conn.close()
+            store.close()
         if row is None:
             return _text_result(f"message not found: {message_id}", is_error=True)
         data = dict(row)
@@ -373,16 +372,15 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "interagents_mark_read":
         message_id = _require_str(args, "message_id")
         session_id = _current_session_id()
-        conn = _with_db()
+        store = _with_db()
         try:
-            changed = storage.mark_read(
-                conn,
+            changed = store.mark_read(
                 message_id=message_id,
                 session_id=session_id,
                 read_at=_now(),
             )
         finally:
-            conn.close()
+            store.close()
         return _text_result("marked read" if changed else "message delivery not found", is_error=not changed)
 
     if name in {
@@ -399,10 +397,9 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         }[name]
         reply_message_id = _optional_str(args, "reply_message_id")
         reason = _optional_str(args, "reason")
-        conn = _with_db()
+        store = _with_db()
         try:
-            changed = storage.mark_disposition(
-                conn,
+            changed = store.mark_disposition(
                 message_id=message_id,
                 session_id=session_id,
                 disposition=disposition,
@@ -411,7 +408,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 failure_reason=reason,
             )
         finally:
-            conn.close()
+            store.close()
         return _text_result(
             f"marked {disposition}" if changed else "message delivery not found",
             is_error=not changed,
@@ -465,11 +462,11 @@ def _read_resource(uri: str) -> dict[str, Any]:
         message_id = uri.removeprefix("interagents://messages/")
         if not message_id or message_id == "{message_id}":
             raise ValueError(f"unknown resource: {uri}")
-        conn = _with_db()
+        store = _with_db()
         try:
-            row = storage.get_message(conn, message_id=message_id)
+            row = store.get_message(message_id=message_id)
         finally:
-            conn.close()
+            store.close()
         if row is None:
             raise ValueError(f"message not found: {message_id}")
         data = dict(row)

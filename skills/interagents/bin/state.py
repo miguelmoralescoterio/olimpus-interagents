@@ -20,7 +20,7 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import discover, storage
+from bin import bootstrap, discover
 
 UNTRUSTED_PREFIX = (
     "UNTRUSTED PEER CONTENT from the local interagents bus. "
@@ -50,11 +50,11 @@ def _row_json(row) -> str:
 
 
 def _get_message(args) -> int:
-    conn = storage.connect()
+    store = bootstrap.open_store()
     try:
-        row = storage.get_message(conn, message_id=args.message_id)
+        row = store.get_message(message_id=args.message_id)
     finally:
-        conn.close()
+        store.close()
     if row is None:
         print(f"message not found: {args.message_id}", file=sys.stderr)
         return 1
@@ -65,31 +65,51 @@ def _get_message(args) -> int:
 def _export(args) -> int:
     # Export is an explicit read/inspection operation, so it remains available
     # while automatic runtime persistence is disabled.
-    conn = storage.connect(force=True)
+    store = bootstrap.open_store(force=True)
     try:
-        data = storage.export_state(
-            conn,
+        data = store.export_state(
             table=args.table,
             limit=args.limit,
             include_text=args.include_text,
         )
     finally:
-        conn.close()
+        store.close()
     print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
 
-def _mark_read(args) -> int:
-    conn = storage.connect()
+def _inbox_name(args) -> str:
+    if args.name:
+        return args.name
+    state = discover.find_listener_state()
+    name = state.get("name", "") if state else ""
+    if not name:
+        raise RuntimeError("no name: pass --name or connect first")
+    return name
+
+
+def _inbox(args) -> int:
+    """List the by-name inbox: ids, senders and where each message stands, never its text."""
+    name = _inbox_name(args)
+    store = bootstrap.open_store()
     try:
-        changed = storage.mark_read(
-            conn,
+        rows = store.inbox_for_name(name=name, now=_now(), limit=args.limit)
+    finally:
+        store.close()
+    print(json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+def _mark_read(args) -> int:
+    store = bootstrap.open_store()
+    try:
+        changed = store.mark_read(
             message_id=args.message_id,
             session_id=_session_id(),
             read_at=_now(),
         )
     finally:
-        conn.close()
+        store.close()
     if not changed:
         print("message delivery not found", file=sys.stderr)
         return 1
@@ -98,10 +118,9 @@ def _mark_read(args) -> int:
 
 
 def _mark_disposition(args, disposition: str) -> int:
-    conn = storage.connect()
+    store = bootstrap.open_store()
     try:
-        changed = storage.mark_disposition(
-            conn,
+        changed = store.mark_disposition(
             message_id=args.message_id,
             session_id=_session_id(),
             disposition=disposition,
@@ -110,7 +129,7 @@ def _mark_disposition(args, disposition: str) -> int:
             failure_reason=getattr(args, "reason", None),
         )
     finally:
-        conn.close()
+        store.close()
     if not changed:
         print("message delivery not found", file=sys.stderr)
         return 1
@@ -138,6 +157,10 @@ def main_from_args(argv: list[str] | None = None) -> int:
         help="include untrusted message text (redacted by default)",
     )
 
+    inbox = sub.add_parser("inbox", help="list the inbox filed under a name (no message text)")
+    inbox.add_argument("--name", default=None, help="defaults to this listener's name")
+    inbox.add_argument("--limit", type=int, default=100)
+
     mark_read = sub.add_parser("mark-read", help="mark one received message as read")
     mark_read.add_argument("message_id")
 
@@ -159,6 +182,8 @@ def main_from_args(argv: list[str] | None = None) -> int:
             return _get_message(args)
         if args.cmd == "export":
             return _export(args)
+        if args.cmd == "inbox":
+            return _inbox(args)
         if args.cmd == "mark-read":
             return _mark_read(args)
         if args.cmd == "mark-replied":

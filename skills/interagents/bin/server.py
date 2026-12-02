@@ -50,6 +50,10 @@ DEFAULT_DIRECT_CATCHUP_SECONDS = 24 * 3600
 # A pulse is a "still there?" ping sent every couple of hours; one nobody
 # received within this window is stale and is closed (with a trace), not queued.
 DEFAULT_PULSE_TTL_SECONDS = 3600
+# A name still held by a connection that no longer answers (a zombie) blocks
+# the live client that wants it. Before refusing a name, the holder gets this
+# long to answer a ping; 0 turns the check off (the old behaviour).
+DEFAULT_ZOMBIE_PROBE_SECONDS = 3.0
 DEFAULT_EXPIRY_SWEEP_SECONDS = 300
 
 
@@ -108,6 +112,10 @@ class Server:
         self._expiry_sweep_seconds = self._env_float(
             "INTERAGENTS_EXPIRY_SWEEP_SECONDS",
             default=DEFAULT_EXPIRY_SWEEP_SECONDS,
+        )
+        self._zombie_probe_seconds = self._env_float(
+            "INTERAGENTS_ZOMBIE_PROBE_SECONDS",
+            default=DEFAULT_ZOMBIE_PROBE_SECONDS,
         )
         # Off by default: purging is a fase-de-produccion concern, not a
         # blocker for local dev. Operators opt in explicitly per deployment.
@@ -431,6 +439,7 @@ class Server:
         old_ws_to_close = None
         reject: Optional[tuple[str, str, dict]] = None  # (code, message, extras)
         state: Optional[ClientState] = None
+        await self._evict_zombie_holder(name, sid)
         async with self._registry_lock:
             existing_same_sid = self._registry.get(sid)
             if existing_same_sid is not None:
@@ -524,12 +533,85 @@ class Server:
                 await self._handle_broadcast(state, payload)
             elif op == "rename":
                 await self._handle_rename(state, payload)
+            elif op == "ack":
+                await self._handle_ack(state, payload)
             elif op == "bye":
                 return
             elif op == "hello":
                 await self._send_error(state.ws, shared.ErrorCode.UNKNOWN_OP, "duplicate hello")
             else:
                 await self._send_error(state.ws, shared.ErrorCode.UNKNOWN_OP, f"unknown op {op!r}")
+
+    async def _evict_zombie_holder(self, name: str, sid: str) -> None:
+        """Free `name` if the connection holding it is dead.
+
+        A client killed without a clean close (sleep, SIGKILL, a dropped
+        network) leaves its registry entry behind, and the live client that
+        replaces it was pushed to `name-2` while everything queued for `name`
+        went nowhere. The holder is a zombie when it does not answer a protocol
+        ping in time (its pid is not consulted: it may live in another pid
+        namespace); anything unclear is left alone.
+        """
+        holder = next(
+            (c for c in self._registry.values()
+             if c.role == shared.Role.AGENT and c.name == name and c.session_id != sid),
+            None,
+        ) if name else None
+        if holder is None or not await self._is_zombie(holder):
+            return
+        async with self._registry_lock:
+            if self._registry.get(holder.session_id) is not holder:
+                return
+            self._registry.pop(holder.session_id, None)
+        log.warning(
+            "evicted zombie holder of name %r (session %s, pid %s)",
+            holder.name, holder.session_id, holder.pid,
+        )
+        self._mark_session_disconnected(holder)
+        await self._broadcast_event(
+            {"op": "peer_left", "session_id": holder.session_id}, exclude=holder.session_id,
+        )
+        try:
+            await holder.ws.close(code=4001, reason="name reclaimed")
+        except Exception:
+            pass
+
+    async def _is_zombie(self, holder: ClientState) -> bool:
+        if self._zombie_probe_seconds <= 0:
+            return False
+        try:
+            pong = await holder.ws.ping()
+            await asyncio.wait_for(pong, timeout=self._zombie_probe_seconds)
+        except (asyncio.TimeoutError, websockets.ConnectionClosed):
+            return True
+        except Exception as e:
+            log.warning("zombie probe for %r inconclusive: %s", holder.name, e)
+        return False
+
+    async def _handle_ack(self, state: ClientState, payload) -> None:
+        """A listener says it printed `msg_id`: `delivered`, never `read`.
+
+        Persistence failure is logged and leaves the row `pending`, so the
+        message is pushed again later rather than counted as received.
+        """
+        msg_id = payload.get("msg_id")
+        if not isinstance(msg_id, str) or not msg_id:
+            await self._send_error(state.ws, shared.ErrorCode.INVALID_PAYLOAD,
+                                   "ack needs a msg_id")
+            return
+        if shared.CAP_ACK not in state.capabilities:
+            await self._send_error(state.ws, shared.ErrorCode.UNKNOWN_OP,
+                                   "ack was not negotiated in hello")
+            return
+        if self._store is None:
+            return
+        try:
+            self._store.ack_delivery(
+                message_id=msg_id, session_id=state.session_id,
+                acked_at=datetime.now(tz=timezone.utc).isoformat(),
+            )
+        except Exception as e:
+            log.warning("sqlite ack persistence failed: %s", e)
 
     async def _handle_list(self, state: ClientState) -> None:
         # Same liveness invariant as send/broadcast/rename: a control whose
@@ -1055,11 +1137,13 @@ class Server:
     def _mark_consumed(self, target: ClientState, message_id: str) -> None:
         """Record a successful websocket push.
 
-        A live stdout monitor (Claude) surfaces the line to the agent the
-        moment it is printed, so the push counts as `read`. Hook/polling hosts
-        still have to drain, so the push only counts as `delivered`.
+        A listener that negotiated `ack` is marked only when its ack arrives
+        (see `_handle_ack`): a push that was never printed stays owed. For the
+        listeners that did not, a live stdout monitor (Claude) surfaces the
+        line the moment it is printed, so the push counts as `read`;
+        hook/polling hosts still have to drain, so it only counts as `delivered`.
         """
-        if self._store is None:
+        if self._store is None or shared.CAP_ACK in target.capabilities:
             return
         now = datetime.now(tz=timezone.utc).isoformat()
         agent = policy.infer_agent(target.label, target.name)

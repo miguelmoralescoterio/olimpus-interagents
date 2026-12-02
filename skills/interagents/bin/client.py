@@ -27,6 +27,7 @@ import secrets
 import signal
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -40,6 +41,8 @@ if str(_REPO_ROOT) not in sys.path:
 from bin import shared, spawn
 
 log = logging.getLogger("interagents.client")
+
+SHOWN_IDS_CAP = 500
 
 
 def _print_line(line: str) -> None:
@@ -222,6 +225,7 @@ class Client:
         # initial connect or on pre-first-connect startup racing.
         self._ever_connected = False
         self._attempt = 0
+        self._shown_ids: OrderedDict[str, None] = OrderedDict()
 
     @property
     def ever_connected(self) -> bool:
@@ -331,6 +335,7 @@ class Client:
                 "role": shared.Role.AGENT.value,
                 "token": token,
                 "nonce": self.nonce,
+                "capabilities": list(shared.LISTENER_CAPABILITIES),
             }))
             welcome_raw = await ws.recv()
             welcome = json.loads(welcome_raw)
@@ -387,6 +392,7 @@ class Client:
             })
             _init_drain_cursor(self.session_id)
 
+            acks = shared.CAP_ACK in (welcome.get("capabilities") or [])
             ping_task = asyncio.create_task(self._ping_loop(ws))
             try:
                 async for raw in ws:
@@ -396,15 +402,9 @@ class Client:
                         continue
                     op = payload.get("op")
                     if op == "msg":
-                        if self.on_message is not None:
-                            await self.on_message(payload)
-                            continue
-                        line = _format_msg(payload)
-                        _print_line(line)
-                        sanitized = shared.sanitize_for_stdout(payload.get("text", ""))
-                        truncated, was_truncated, full_len = shared.truncate_for_stdout(sanitized)
-                        if was_truncated:
-                            _print_line(_format_truncation_pointer(payload.get("msg_id", ""), full_len))
+                        await self._show(payload)
+                        if acks:
+                            await self._ack(ws, payload.get("msg_id"))
                     elif op in ("peer_joined", "peer_left", "renamed"):
                         if self.verbose:
                             _print_line(f"[interagents] {op}: {payload}")
@@ -415,6 +415,35 @@ class Client:
                             _print_line(f"[interagents] {op}: {payload}")
             finally:
                 ping_task.cancel()
+
+    async def _show(self, payload: dict) -> None:
+        """Hand one message to the consumer, once per msg_id.
+
+        The server pushes again whatever it never saw acknowledged, so a
+        re-push of a message this process already printed is not shown twice.
+        """
+        msg_id = payload.get("msg_id", "")
+        if msg_id and msg_id in self._shown_ids:
+            return
+        if self.on_message is not None:
+            await self.on_message(payload)
+        else:
+            _print_line(_format_msg(payload))
+            sanitized = shared.sanitize_for_stdout(payload.get("text", ""))
+            truncated, was_truncated, full_len = shared.truncate_for_stdout(sanitized)
+            if was_truncated:
+                _print_line(_format_truncation_pointer(msg_id, full_len))
+        if msg_id:
+            self._shown_ids[msg_id] = None
+            if len(self._shown_ids) > SHOWN_IDS_CAP:
+                self._shown_ids.popitem(last=False)
+
+    @staticmethod
+    async def _ack(ws, msg_id) -> None:
+        """Tell the server this process handled `msg_id` (not that the model read it).
+        Sent only after the message was shown; a lost ack just means a re-push."""
+        if isinstance(msg_id, str) and msg_id:
+            await ws.send(json.dumps({"op": "ack", "msg_id": msg_id}))
 
     async def _ping_loop(self, ws) -> None:
         """Send periodic app-level pings and watch for pong staleness.
