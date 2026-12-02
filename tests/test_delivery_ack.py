@@ -157,7 +157,7 @@ class TestAcceptedAcknowledgement:
         srv, port, token = bus
         sender, _, _, _ = await _agent(port, token, "milk", capabilities=ACCEPTED)
         target, _, _, _ = await _agent(port, token, "luffy")
-        srv._store.close()()
+        srv._store.close()
         srv._store = None
         try:
             await _direct(sender, "luffy")

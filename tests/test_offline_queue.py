@@ -215,7 +215,7 @@ class TestOfflineQueue:
         luffy, _ = await _agent(port, token, "luffy")
         await luffy.close()
         await asyncio.sleep(0.1)
-        srv._store.close()()
+        srv._store.close()
         srv._store = None
         try:
             await sender.send(json.dumps({"op": "send", "to": "luffy", "text": "hi"}))

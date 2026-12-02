@@ -11,7 +11,7 @@ import uuid
 import pytest
 import websockets
 
-from bin import bootstrap, ports, shared, storage
+from bin import bootstrap, policy, ports, shared, storage
 from bin.ports import MessageStore, StoreConfigError
 from bin.server import Server
 
@@ -374,3 +374,63 @@ class TestServerUsesOnlyThePort:
 
         assert srv._store is None
         assert not storage.db_path().exists()
+
+
+class TestServerSettingsReachThePort:
+    @staticmethod
+    async def _run_server(tmp_data_dir, free_port, monkeypatch):
+        fake = RecordingStore()
+        monkeypatch.setattr(bootstrap, "open_store", lambda: fake)
+        shared.secure_dir(tmp_data_dir)
+        token = shared.ensure_token(shared.token_path())
+        srv = Server(host="127.0.0.1", port=free_port, idle_shutdown_minutes=10)
+        task = asyncio.create_task(srv.serve())
+        await srv.wait_ready()
+        return fake, srv, task, token
+
+    async def test_configured_retention_purges_through_the_port_at_start(
+        self, tmp_data_dir, free_port, monkeypatch,
+    ):
+        monkeypatch.setenv("INTERAGENTS_RETENTION_DAYS", "2")
+        fake, srv, task, _ = await self._run_server(tmp_data_dir, free_port, monkeypatch)
+        srv.stop()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        purges = fake.named("purge_expired")
+        assert [call["retention_days"] for call in purges] == [2.0]
+        assert purges[0]["now"] == fake.named("mark_stale_sessions")[0]["checked_at"]
+
+    async def test_retention_is_off_by_default(self, tmp_data_dir, free_port, monkeypatch):
+        monkeypatch.delenv("INTERAGENTS_RETENTION_DAYS", raising=False)
+        fake, srv, task, _ = await self._run_server(tmp_data_dir, free_port, monkeypatch)
+        srv.stop()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        assert fake.named("purge_expired") == []
+
+    async def test_configured_broadcast_catch_up_runs_through_the_port_on_connect(
+        self, tmp_data_dir, free_port, monkeypatch,
+    ):
+        monkeypatch.setenv("INTERAGENTS_BROADCAST_CATCHUP_SECONDS", "60")
+        fake, srv, task, token = await self._run_server(tmp_data_dir, free_port, monkeypatch)
+        ws, sid = await _agent(free_port, token, "luffy", "claude")
+        await ws.close()
+        srv.stop()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        catch_ups = fake.named("catch_up_broadcasts")
+        assert [call["session_id"] for call in catch_ups] == [sid]
+        assert catch_ups[0]["since"] < fake.named("upsert_session")[0]["connected_at"]
+
+
+@pytest.mark.parametrize("agent, strategy", [
+    ("claude", "live_monitor"),
+    ("codex", "pre_turn_hook"),
+    ("kiro", "pre_turn_hook"),
+    ("cursor", "pre_turn_hook"),
+    ("windsurf", "pre_turn_hook"),
+    ("opencode", "polling_only"),
+    ("unknown", "polling_only"),
+])
+def test_how_each_agent_receives_is_decided_by_policy(agent, strategy):
+    assert policy.receive_strategy_for(agent) == strategy

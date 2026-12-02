@@ -608,7 +608,7 @@ class TestPulseExpiry:
 
     async def test_sweep_without_sqlite_does_nothing(self, bus):
         srv, _, _ = bus
-        srv._store.close()()
+        srv._store.close()
         srv._store = None
 
         assert srv._expire_undelivered() is None
