@@ -46,6 +46,10 @@ LIVE_MONITOR_STRATEGY = "live_monitor"
 # Lookback for re-attaching unread directs on reconnect. Bounded so a re-armed
 # monitor does not drag the whole unread history into every new session.
 DEFAULT_DIRECT_CATCHUP_SECONDS = 24 * 3600
+# A pulse is a "still there?" ping sent every couple of hours; one nobody
+# received within this window is stale and is closed (with a trace), not queued.
+DEFAULT_PULSE_TTL_SECONDS = 3600
+DEFAULT_EXPIRY_SWEEP_SECONDS = 300
 
 
 @dataclass
@@ -95,6 +99,14 @@ class Server:
         self._direct_catchup_seconds = self._env_float(
             "INTERAGENTS_DIRECT_CATCHUP_SECONDS",
             default=DEFAULT_DIRECT_CATCHUP_SECONDS,
+        )
+        self._pulse_ttl_seconds = self._env_float(
+            "INTERAGENTS_PULSE_TTL_SECONDS",
+            default=DEFAULT_PULSE_TTL_SECONDS,
+        )
+        self._expiry_sweep_seconds = self._env_float(
+            "INTERAGENTS_EXPIRY_SWEEP_SECONDS",
+            default=DEFAULT_EXPIRY_SWEEP_SECONDS,
         )
         # Off by default: purging is a fase-de-produccion concern, not a
         # blocker for local dev. Operators opt in explicitly per deployment.
@@ -158,11 +170,14 @@ class Server:
         self._ready.set()
         log.info("interagents server listening on %s", self.port)
 
+        self._expire_undelivered()
         idle_task = asyncio.create_task(self._idle_shutdown_loop())
+        sweep_task = asyncio.create_task(self._expiry_sweep_loop())
         try:
             await self._stop.wait()
         finally:
             idle_task.cancel()
+            sweep_task.cancel()
             server.close()
             await server.wait_closed()
             if self._db is not None:
@@ -237,6 +252,30 @@ class Server:
                     log.info("idle shutdown")
                     self._stop.set()
                     return
+
+    async def _expiry_sweep_loop(self) -> None:
+        """Close expired undelivered pulses even if their agent never returns."""
+        if self._expiry_sweep_seconds <= 0:
+            return
+        while not self._stop.is_set():
+            try:
+                await asyncio.sleep(self._expiry_sweep_seconds)
+            except asyncio.CancelledError:
+                return
+            self._expire_undelivered()
+
+    def _expire_undelivered(self, name: Optional[str] = None) -> None:
+        if self._db is None:
+            return
+        try:
+            closed = storage.expire_undelivered(
+                self._db, now=datetime.now(tz=timezone.utc).isoformat(), name=name,
+            )
+        except Exception as e:
+            log.warning("sqlite expiry sweep failed: %s", e)
+            return
+        if closed:
+            log.info("expired %d undelivered message(s): %s", len(closed), ",".join(closed))
 
     async def _handler(self, ws: WebSocketServerProtocol) -> None:
         state: Optional[ClientState] = None
@@ -454,8 +493,10 @@ class Server:
                                     exclude=sid)
         self._persist_session(state)
         self._catch_up_broadcasts(state)
+        if state.role == shared.Role.AGENT:
+            self._expire_undelivered(state.name)
         self._catch_up_direct(state)
-        await self._replay_queued(state)
+        await self._replay_pending(state)
         return state
 
     async def _dispatch_loop(self, state: ClientState) -> None:
@@ -922,16 +963,18 @@ class Server:
         except Exception as e:
             log.warning("sqlite broadcast catch-up failed: %s", e)
 
+    def _direct_window_start(self) -> str:
+        if self._direct_catchup_seconds <= 0:
+            return ""
+        return (
+            datetime.now(tz=timezone.utc) - timedelta(seconds=self._direct_catchup_seconds)
+        ).isoformat()
+
     def _catch_up_direct(self, state: ClientState) -> None:
         if self._db is None or state.role != shared.Role.AGENT:
             return
         try:
-            since = ""
-            if self._direct_catchup_seconds > 0:
-                since = (
-                    datetime.now(tz=timezone.utc)
-                    - timedelta(seconds=self._direct_catchup_seconds)
-                ).isoformat()
+            since = self._direct_window_start()
             storage.catch_up_direct(
                 self._db,
                 session_id=state.session_id,
@@ -974,13 +1017,23 @@ class Server:
         self._last_activity = time.monotonic()
         return True
 
-    async def _replay_queued(self, state: ClientState) -> None:
+    async def _replay_pending(self, state: ClientState) -> None:
+        """Push what is still owed to a (re)connected agent.
+
+        A row is only marked after a successful push; a failed lookup or push
+        leaves it pending so the next reconnect tries again.
+        """
         if self._db is None or state.role != shared.Role.AGENT:
             return
         try:
-            rows = storage.pending_queued_for_session(self._db, session_id=state.session_id)
+            rows = storage.pending_replay_for_session(
+                self._db,
+                session_id=state.session_id,
+                now=datetime.now(tz=timezone.utc).isoformat(),
+                since=self._direct_window_start(),
+            )
         except Exception as e:
-            log.warning("sqlite queued replay lookup failed: %s", e)
+            log.warning("sqlite replay lookup failed: %s", e)
             return
         for row in rows:
             msg = {
@@ -1068,6 +1121,9 @@ class Server:
                 to_session_id=msg.get("to_session_id", ""),
                 to_name=msg.get("to", ""),
                 in_reply_to_message_id=msg.get("in_reply_to_message_id"),
+                expires_at=None if kind == "broadcast" else storage.pulse_expires_at(
+                    msg["text"], msg["ts"], self._pulse_ttl_seconds,
+                ),
             )
         except Exception as e:
             log.warning("sqlite message persistence failed: %s", e)

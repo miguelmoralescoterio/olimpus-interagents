@@ -19,6 +19,8 @@ from bin import shared
 SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
 QUEUED_KIND = "queued"
+PULSE_PREFIX = "pulse:"
+EXPIRED_REASON = "expired"
 REDACTED_MESSAGE_TEXT = "<redacted; pass --include-text to export message text>"
 
 
@@ -721,13 +723,31 @@ def latest_session_for_name(conn: sqlite3.Connection, *, name: str) -> str | Non
     return row["id"] if row else None
 
 
-def pending_queued_for_session(
+def is_pulse(text: str) -> bool:
+    return text.strip().lower().startswith(PULSE_PREFIX)
+
+
+def pulse_expires_at(text: str, created_at: str, ttl_seconds: float) -> str | None:
+    """Expiry of a pulse; None for any other message or when expiry is off."""
+    if ttl_seconds <= 0 or not is_pulse(text):
+        return None
+    return (datetime.fromisoformat(created_at) + timedelta(seconds=ttl_seconds)).isoformat()
+
+
+def pending_replay_for_session(
     conn: sqlite3.Connection,
     *,
     session_id: str,
+    now: str,
+    since: str = "",
     limit: int = 100,
 ) -> list[sqlite3.Row]:
-    """Queued (offline-recipient) messages not yet pushed to `session_id`."""
+    """Directs still owed to `session_id`, oldest first, expired ones excluded.
+
+    Two kinds qualify: offline-queued messages (any age) and plain directs that
+    no session ever received (`delivered`/`read`) and that fall inside `since`.
+    A direct already received by some session is never pushed again.
+    """
     return list(
         conn.execute(
             """
@@ -736,13 +756,82 @@ def pending_queued_for_session(
             join message_deliveries d on d.message_id = m.id
             where d.session_id = ?
               and d.delivery_state = 'pending'
-              and m.kind = ?
+              and (m.expires_at is null or m.expires_at >= ?)
+              and (
+                    m.kind = ?
+                    or (
+                        m.kind = 'direct'
+                        and m.scope = 'direct'
+                        and m.created_at >= ?
+                        and not exists (
+                              select 1 from message_deliveries d2
+                              where d2.message_id = m.id
+                                and d2.delivery_state in ('delivered', 'read')
+                            )
+                    )
+                  )
             order by m.created_at asc, m.seq asc
             limit ?
             """,
-            (session_id, QUEUED_KIND, max(1, limit)),
+            (session_id, now, QUEUED_KIND, since, max(1, limit)),
         )
     )
+
+
+def expire_undelivered(
+    conn: sqlite3.Connection,
+    *,
+    now: str,
+    name: str | None = None,
+) -> list[str]:
+    """Close, with a trace, the directs that expired before anyone received them.
+
+    Each pending delivery of an expired message nobody received becomes
+    `failed` with `failure_reason = 'expired'` and `failed_at`; the message row
+    stays. Returns the message ids closed. A message some session already
+    received is left alone.
+    """
+    scope = "" if name is None else "and m.to_name = ?"
+    params: tuple = (now,) if name is None else (now, name)
+    ids = [
+        row["id"]
+        for row in conn.execute(
+            f"""
+            select m.id
+            from messages m
+            where m.scope = 'direct'
+              and m.expires_at is not null
+              and m.expires_at < ?
+              {scope}
+              and exists (
+                    select 1 from message_deliveries d
+                    where d.message_id = m.id and d.delivery_state = 'pending'
+                  )
+              and not exists (
+                    select 1 from message_deliveries d2
+                    where d2.message_id = m.id
+                      and d2.delivery_state in ('delivered', 'read')
+                  )
+            """,
+            params,
+        )
+    ]
+    if not ids:
+        return []
+    with conn:
+        conn.executemany(
+            """
+            update message_deliveries
+            set delivery_state = 'failed',
+                disposition = 'failed',
+                failed_at = ?,
+                failure_reason = ?
+            where message_id = ?
+              and delivery_state = 'pending'
+            """,
+            [(now, EXPIRED_REASON, message_id) for message_id in ids],
+        )
+    return ids
 
 
 def catch_up_broadcasts(

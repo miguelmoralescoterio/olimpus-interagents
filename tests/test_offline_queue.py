@@ -20,6 +20,7 @@ OLD_TS = "2026-09-01T00:00:00+00:00"
 RECENT_TS = "2026-11-02T10:00:00+00:00"
 WINDOW_START = "2026-11-01T10:00:00+00:00"
 SILENCE_S = 0.5
+FUTURE_TS = "2027-01-01T00:00:00+00:00"
 
 
 def _store_direct(conn, message_id, *, to_name="luffy", session="luffy-old",
@@ -102,13 +103,15 @@ class TestQueueLookups:
     def test_latest_session_for_unknown_name_is_none(self, db, name):
         assert storage.latest_session_for_name(db, name=name) is None
 
-    def test_pending_queued_only_returns_queued_pending_rows(self, db):
+    def test_replay_skips_read_queued_and_directs_outside_the_window(self, db):
         _store_direct(db, "q-pending", session="s1", kind=storage.QUEUED_KIND)
         _store_direct(db, "q-read", session="s1", kind=storage.QUEUED_KIND)
         _store_direct(db, "live-direct", session="s1")
         storage.mark_read(db, message_id="q-read", session_id="s1", read_at=RECENT_TS)
 
-        rows = storage.pending_queued_for_session(db, session_id="s1")
+        rows = storage.pending_replay_for_session(
+            db, session_id="s1", now=RECENT_TS, since=FUTURE_TS,
+        )
 
         assert [r["id"] for r in rows] == ["q-pending"]
 
