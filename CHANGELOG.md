@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-02
+
 ### Added
 - By-name inbox, client ack and zombie names (OLIMPUSSW-1586, PR4; decision D3/D4).
   - `inbox(message_id, recipient_name, accepted_at, delivered_at, acked_at,
@@ -59,6 +61,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (default 300, 0 disables). No schema change.
 
 ### Changed
+- Release 0.1.7 (OLIMPUSSW-1586): closes phase 1 (PR0–PR4). Published so installs
+  pick up the merged code instead of a stale plugin cache.
+- Codex skill (`plugins/interagents-codex/skills/interagents/SKILL.md`) documents the
+  acknowledgement contract, which it had never mentioned: what `accepted`,
+  `state=delivered` and `state=queued` mean, the `delivery_failed` /
+  `persist_failed` errors, the `mark-*` commands, and the limit that an ack proves
+  **the peer process received the message, not that its model acted on it**.
+  It also warns that message bodies may carry other agents' secrets.
+  The Codex skill stays a deliberate variant (own `description`, `allowed-tools:
+  [Bash]` — Codex has no `Monitor`); its `bin/` is already a symlink to the root
+  scripts, so no code is duplicated.
 - Failure 6 (OLIMPUSSW-1586, PR4): a `queued` message some session already received
   (`delivered`/`read`) is no longer re-attached and pushed again by every new session;
   a push that was never acknowledged stays `pending` and is still owed. Replay and
