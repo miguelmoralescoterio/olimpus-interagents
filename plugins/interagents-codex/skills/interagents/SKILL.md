@@ -62,6 +62,41 @@ When replying to a specific message, include
 `--in-reply-to-message-id <msg_id>` so SQLite can close the original delivery
 state automatically for `done:` and `answer:` replies.
 
+## What `send` tells you now
+
+`send` prints an acknowledgement line and exits non-zero when the bus accepts
+nothing. Read it — do not assume a silent command succeeded.
+
+```text
+accepted: msg=<id> to=<peer> state=delivered   # pushed to a live listener
+accepted: msg=<id> to=<peer> state=queued      # peer offline, stored in SQLite
+error: delivery_failed                          # direct send, nothing stored
+error: persist_failed                           # could not be written
+error: unknown_peer: cannot send to self
+```
+
+`state=queued` means **stored**, never "will surely arrive". It is only
+reported once SQLite confirms the write, so `queued` without storage is not a
+state the bus can produce.
+
+### The limit that matters
+
+`delivered` and the recipient's ack mean **the peer process received the
+message**, not that the peer's model read or acted on it. Those are different
+facts and the bus can only observe the first. When the peer's action matters,
+wait for an explicit `done:` or `answer:` reply — never treat `delivered` or an
+ack as the work being done.
+
+Mark your own received messages so senders can see their real state:
+`mark-read`, `mark-replied`, `mark-skipped`, `mark-failed`. A direct message
+that is never acked expires and leaves a `failed`/`expired` trace rather than
+disappearing quietly.
+
+## Inspecting state
+
 Use `python3 <skill-dir>/bin/interagents.py export` to inspect persisted
 SQLite state as JSON. Message text is redacted unless `--include-text` is
 explicitly supplied.
+
+> Message bodies and `messages.log` may carry other agents' secrets. Count and
+> inspect state; do not print message text into logs, PRs or reports.
