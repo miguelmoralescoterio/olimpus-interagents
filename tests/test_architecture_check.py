@@ -49,7 +49,8 @@ def core_tree(tmp_path: Path) -> Path:
     _write(tmp_path, f"{gate.CORE}/bin/storage.py", "import sqlite3\nfrom bin import shared\n")
     _write(tmp_path, f"{gate.CORE}/bin/spawn.py", "from bin import shared\n")
     _write(tmp_path, f"{gate.CORE}/bin/client.py", "import websockets\nfrom bin import shared, spawn\n")
-    _write(tmp_path, f"{gate.CORE}/bin/server.py", "from bin import shared, storage\n")
+    _write(tmp_path, f"{gate.CORE}/bin/bootstrap.py", "from bin import storage\n")
+    _write(tmp_path, f"{gate.CORE}/bin/server.py", "from bin import bootstrap, shared\n")
     return tmp_path
 
 
@@ -103,6 +104,34 @@ def test_forbidden_import_is_reported(clean_tree, source, expected):
 @pytest.mark.parametrize("source", ["import bin\n", "from bin import shared\n"])
 def test_import_of_the_package_itself_or_a_lower_layer_is_accepted(clean_tree, source):
     _core(clean_tree, "spawn", source)
+
+    assert gate.check(clean_tree) == []
+
+
+ADAPTER_REACH = "adapter 'storage' is only reachable through the composition root"
+
+
+@pytest.mark.parametrize("module", ["server", "ports", "policy", "client", "spawn", "loop"])
+@pytest.mark.parametrize("source", [
+    "from bin import storage\n",
+    "from bin.storage import SqliteMessageStore\n",
+    "def lazy():\n    from bin import storage\n",
+])
+def test_the_server_and_every_other_module_cannot_import_the_storage_adapter(
+    clean_tree, module, source,
+):
+    _core(clean_tree, module, source)
+
+    violations = gate.check(clean_tree)
+
+    assert violations == [f"{module}: {ADAPTER_REACH}"]
+
+
+@pytest.mark.parametrize("module", ["bootstrap", "drain", "mcp_stdio", "state"])
+def test_the_composition_root_and_the_listed_clis_may_import_the_storage_adapter(
+    clean_tree, module,
+):
+    _core(clean_tree, module, "from bin import storage\n")
 
     assert gate.check(clean_tree) == []
 

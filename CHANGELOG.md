@@ -6,6 +6,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Storage port (OLIMPUSSW-1586, PR4a): `bin/ports.py` defines `MessageStore`, what the
+  server needs from a store; `storage.SqliteMessageStore` is the SQLite adapter and
+  `bin/bootstrap.py` the only place that picks one (`INTERAGENTS_STORE`, default
+  `sqlite`). A value this build cannot serve stops the server with an explicit
+  error instead of falling back to another store. Pure message policy moved to
+  `bin/policy.py` (re-exported by `storage`). No behavior change on the wire or in
+  the database; no schema change.
+- `make architecture-check` now also fails when the server, a port or any module
+  outside `bootstrap` and the three CLIs that still open SQLite directly
+  (`drain`, `mcp_stdio`, `state`) imports the storage adapter.
 - `accepted` acknowledgement to the sender (OLIMPUSSW-1586, PR1), negotiated by
   `capabilities` in hello/welcome: `state=delivered|pending|broadcast` plus
   `persisted`. Senders that do not opt in keep the old contract.

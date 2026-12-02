@@ -15,11 +15,17 @@ from pathlib import Path
 from typing import Iterable
 
 from bin import shared
+from bin.policy import (  # noqa: F401  (re-exported: callers and tests import them from here)
+    PULSE_PREFIX,
+    QUEUED_KIND,
+    infer_agent,
+    is_pulse,
+    pulse_expires_at,
+    receive_strategy_for,
+)
 
 SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
-QUEUED_KIND = "queued"
-PULSE_PREFIX = "pulse:"
 EXPIRED_REASON = "expired"
 REDACTED_MESSAGE_TEXT = "<redacted; pass --include-text to export message text>"
 
@@ -206,24 +212,6 @@ def _migrate_002(conn: sqlite3.Connection) -> None:
           on messages(scope, to_name);
         """
     )
-
-
-def infer_agent(label: str, name: str = "") -> str:
-    for value in (label, name):
-        cleaned = (value or "").strip().lower()
-        if cleaned in {"claude", "codex", "kiro", "opencode", "cursor", "windsurf"}:
-            return cleaned
-    return "unknown"
-
-
-def receive_strategy_for(agent: str) -> str:
-    if agent == "claude":
-        return "live_monitor"
-    if agent in {"codex", "kiro", "cursor", "windsurf"}:
-        return "pre_turn_hook"
-    if agent == "opencode":
-        return "polling_only"
-    return "polling_only"
 
 
 def capabilities_for(agent: str) -> dict[str, object]:
@@ -723,17 +711,6 @@ def latest_session_for_name(conn: sqlite3.Connection, *, name: str) -> str | Non
     return row["id"] if row else None
 
 
-def is_pulse(text: str) -> bool:
-    return text.strip().lower().startswith(PULSE_PREFIX)
-
-
-def pulse_expires_at(text: str, created_at: str, ttl_seconds: float) -> str | None:
-    """Expiry of a pulse; None for any other message or when expiry is off."""
-    if ttl_seconds <= 0 or not is_pulse(text):
-        return None
-    return (datetime.fromisoformat(created_at) + timedelta(seconds=ttl_seconds)).isoformat()
-
-
 def pending_replay_for_session(
     conn: sqlite3.Connection,
     *,
@@ -919,3 +896,152 @@ def purge_expired(
             (cutoff,),
         ).rowcount
     return {"deliveries": deliveries_deleted, "messages": messages_deleted}
+
+
+class SqliteMessageStore:
+    """`ports.MessageStore` over one SQLite connection.
+
+    The module-level functions above stay the single implementation; this class
+    only binds the connection and hides `sqlite3.Row` behind plain dicts. Call
+    sites that still use those functions directly (the CLIs) see the same data.
+    `connection` is exposed for tests and for those CLIs, not for the server.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    @classmethod
+    def open(cls, path: Path | None = None) -> "SqliteMessageStore":
+        return cls(connect(path))
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def mark_stale_sessions(self, *, checked_at: str, grace_seconds: float) -> int:
+        return mark_stale_sessions(
+            self.connection, checked_at=checked_at, grace_seconds=grace_seconds,
+        )
+
+    def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]:
+        return purge_expired(self.connection, now=now, retention_days=retention_days)
+
+    def expire_undelivered(self, *, now: str, name: str | None = None) -> list[str]:
+        return expire_undelivered(self.connection, now=now, name=name)
+
+    def upsert_session(
+        self,
+        *,
+        session_id: str,
+        name: str,
+        label: str,
+        cwd: str,
+        pid: int,
+        connected_at: str,
+        parent_pid: int = 0,
+        container_pid: int = 0,
+        container_kind: str = "unknown",
+        container_title: str = "",
+        last_seen_at: str | None = None,
+    ) -> None:
+        upsert_session(
+            self.connection,
+            session_id=session_id,
+            name=name,
+            label=label,
+            cwd=cwd,
+            pid=pid,
+            connected_at=connected_at,
+            parent_pid=parent_pid,
+            container_pid=container_pid,
+            container_kind=container_kind,
+            container_title=container_title,
+            last_seen_at=last_seen_at,
+        )
+
+    def mark_session_disconnected(self, *, session_id: str, disconnected_at: str) -> None:
+        mark_session_disconnected(
+            self.connection, session_id=session_id, disconnected_at=disconnected_at,
+        )
+
+    def touch_session(self, *, session_id: str, seen_at: str) -> bool:
+        return touch_session(self.connection, session_id=session_id, seen_at=seen_at)
+
+    def store_message(
+        self,
+        *,
+        message_id: str,
+        kind: str,
+        from_session_id: str,
+        from_name: str,
+        from_agent: str | None,
+        text: str,
+        created_at: str,
+        recipients: Iterable[str],
+        to_session_id: str = "",
+        to_name: str = "",
+        thread_id: str | None = None,
+        in_reply_to_message_id: str | None = None,
+        expires_at: str | None = None,
+    ) -> None:
+        store_message(
+            self.connection,
+            message_id=message_id,
+            kind=kind,
+            from_session_id=from_session_id,
+            from_name=from_name,
+            from_agent=from_agent,
+            text=text,
+            created_at=created_at,
+            recipients=recipients,
+            to_session_id=to_session_id,
+            to_name=to_name,
+            thread_id=thread_id,
+            in_reply_to_message_id=in_reply_to_message_id,
+            expires_at=expires_at,
+        )
+
+    def catch_up_broadcasts(self, *, session_id: str, since: str) -> int:
+        return catch_up_broadcasts(self.connection, session_id=session_id, since=since)
+
+    def catch_up_direct(self, *, session_id: str, name: str, since: str | None = None) -> int:
+        return catch_up_direct(self.connection, session_id=session_id, name=name, since=since)
+
+    def latest_session_for_name(self, *, name: str) -> str | None:
+        return latest_session_for_name(self.connection, name=name)
+
+    def pending_replay_for_session(
+        self, *, session_id: str, now: str, since: str = "", limit: int = 100,
+    ) -> list[dict[str, object]]:
+        rows = pending_replay_for_session(
+            self.connection, session_id=session_id, now=now, since=since, limit=limit,
+        )
+        return [dict(row) for row in rows]
+
+    def mark_delivered(self, *, message_id: str, session_id: str, delivered_at: str) -> bool:
+        return mark_delivered(
+            self.connection, message_id=message_id, session_id=session_id,
+            delivered_at=delivered_at,
+        )
+
+    def mark_read(self, *, message_id: str, session_id: str, read_at: str) -> bool:
+        return mark_read(
+            self.connection, message_id=message_id, session_id=session_id, read_at=read_at,
+        )
+
+    def apply_reply_disposition(
+        self,
+        *,
+        original_message_id: str,
+        replying_session_id: str,
+        reply_message_id: str,
+        reply_text: str,
+        changed_at: str,
+    ) -> str | None:
+        return apply_reply_disposition(
+            self.connection,
+            original_message_id=original_message_id,
+            replying_session_id=replying_session_id,
+            reply_message_id=reply_message_id,
+            reply_text=reply_text,
+            changed_at=changed_at,
+        )

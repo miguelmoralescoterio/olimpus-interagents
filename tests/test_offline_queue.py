@@ -163,7 +163,7 @@ async def _no_msg(ws):
 
 
 def _delivery_state(srv, message_id, session_id):
-    row = srv._db.execute(
+    row = srv._store.connection.execute(
         "select delivery_state from message_deliveries where message_id = ? and session_id = ?",
         (message_id, session_id),
     ).fetchone()
@@ -215,8 +215,8 @@ class TestOfflineQueue:
         luffy, _ = await _agent(port, token, "luffy")
         await luffy.close()
         await asyncio.sleep(0.1)
-        srv._db.close()
-        srv._db = None
+        srv._store.close()()
+        srv._store = None
         try:
             await sender.send(json.dumps({"op": "send", "to": "luffy", "text": "hi"}))
             err = await _next(sender, "queued")

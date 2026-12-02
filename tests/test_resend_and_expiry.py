@@ -259,7 +259,7 @@ async def _leave(srv, ws, sid):
 
 
 def _state(srv, message_id, session_id):
-    return _deliveries(srv._db, message_id).get(session_id, (None,))[0]
+    return _deliveries(srv._store.connection, message_id).get(session_id, (None,))[0]
 
 
 def _fail_pushes(srv, monkeypatch, *, only_text=None):
@@ -329,8 +329,8 @@ class TestResendOnReconnect:
         await _leave(srv, old, old_sid)
         stale_at = "2020-01-01T00:00:00+00:00"
         fresh_at = storage_now()
-        _store(srv._db, "stale01", session=old_sid, created_at=stale_at)
-        _store(srv._db, "fresh01", session=old_sid, created_at=fresh_at)
+        _store(srv._store.connection, "stale01", session=old_sid, created_at=stale_at)
+        _store(srv._store.connection, "fresh01", session=old_sid, created_at=fresh_at)
 
         rearmed, _ = await _agent(port, token, "luffy")
         frame = await _next(rearmed, "msg")
@@ -344,7 +344,7 @@ class TestResendOnReconnect:
         srv._direct_catchup_seconds = 0
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
-        _store(srv._db, "ancient1", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
+        _store(srv._store.connection, "ancient1", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
 
         rearmed, _ = await _agent(port, token, "luffy")
         frame = await _next(rearmed, "msg")
@@ -359,11 +359,11 @@ class TestResendOnReconnect:
         srv._direct_catchup_seconds = 3600
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
-        _store(srv._db, "stale01", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
-        _store(srv._db, "fresh01", session=old_sid, created_at=storage_now())
+        _store(srv._store.connection, "stale01", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
+        _store(srv._store.connection, "fresh01", session=old_sid, created_at=storage_now())
 
         def attach_everything(state):
-            storage.catch_up_direct(srv._db, session_id=state.session_id, name=state.name, since="")
+            storage.catch_up_direct(srv._store.connection, session_id=state.session_id, name=state.name, since="")
 
         monkeypatch.setattr(srv, "_catch_up_direct", attach_everything)
         rearmed, new_sid = await _agent(port, token, "luffy")
@@ -381,7 +381,7 @@ class TestResendOnReconnect:
         srv, port, token = bus
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
-        _store(srv._db, "owed01", session=old_sid, created_at=storage_now())
+        _store(srv._store.connection, "owed01", session=old_sid, created_at=storage_now())
         real = storage.pending_replay_for_session
 
         def broken(*args, **kwargs):
@@ -405,7 +405,7 @@ class TestResendOnReconnect:
         srv, port, token = bus
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
-        _store(srv._db, "owed01", session=old_sid, created_at=storage_now())
+        _store(srv._store.connection, "owed01", session=old_sid, created_at=storage_now())
         original = _fail_pushes(srv, monkeypatch)
 
         first, first_sid = await _agent(port, token, "luffy")
@@ -426,20 +426,20 @@ def storage_now():
 
 
 def _last_id(srv):
-    row = srv._db.execute("select id from messages order by seq desc limit 1").fetchone()
+    row = srv._store.connection.execute("select id from messages order by seq desc limit 1").fetchone()
     return row["id"] if row else None
 
 
 def _expire_now(srv, message_id):
-    srv._db.execute(
+    srv._store.connection.execute(
         "update messages set expires_at = '2000-01-01T00:00:00+00:00' where id = ?",
         (message_id,),
     )
-    srv._db.commit()
+    srv._store.connection.commit()
 
 
 def _expires_at(srv, message_id):
-    row = srv._db.execute("select expires_at from messages where id = ?", (message_id,)).fetchone()
+    row = srv._store.connection.execute("select expires_at from messages where id = ?", (message_id,)).fetchone()
     return row["expires_at"]
 
 
@@ -456,7 +456,7 @@ class TestPulseExpiry:
             await sender.close()
         msg_id = ack["msg_id"]
         stored_expiry = _expires_at(srv, msg_id)
-        created = srv._db.execute(
+        created = srv._store.connection.execute(
             "select created_at from messages where id = ?", (msg_id,),
         ).fetchone()["created_at"]
         _expire_now(srv, msg_id)
@@ -467,15 +467,15 @@ class TestPulseExpiry:
 
         assert stored_expiry == storage.pulse_expires_at(PULSE_TEXT, created, 3600)
         assert arrived is None
-        assert _deliveries(srv._db, msg_id)[old_sid][:3] == ("failed", "failed", "expired")
-        assert _deliveries(srv._db, msg_id).get(new_sid) is None
-        assert storage.get_message(srv._db, message_id=msg_id)["text"] == PULSE_TEXT
+        assert _deliveries(srv._store.connection, msg_id)[old_sid][:3] == ("failed", "failed", "expired")
+        assert _deliveries(srv._store.connection, msg_id).get(new_sid) is None
+        assert storage.get_message(srv._store.connection, message_id=msg_id)["text"] == PULSE_TEXT
 
     async def test_expired_pulse_is_not_pushed_even_when_the_sweep_fails(self, bus, monkeypatch):
         srv, port, token = bus
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
-        _store(srv._db, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT,
+        _store(srv._store.connection, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT,
                created_at=storage_now(), session=old_sid, expires_at=PAST)
 
         def broken(*args, **kwargs):
@@ -539,7 +539,7 @@ class TestPulseExpiry:
 
         srv._expire_undelivered()
 
-        assert _deliveries(srv._db, msg_id)[old_sid][:3] == ("failed", "failed", "expired")
+        assert _deliveries(srv._store.connection, msg_id)[old_sid][:3] == ("failed", "failed", "expired")
         await target.close()
 
     async def test_broadcast_pulse_is_never_given_an_expiry(self, bus):
@@ -557,11 +557,11 @@ class TestPulseExpiry:
 
     async def test_sweep_loop_closes_a_pulse_whose_agent_never_returns(self, fast_sweep, bus):
         srv, _, _ = bus
-        _store(srv._db, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
+        _store(srv._store.connection, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
 
         await _until(lambda: _state(srv, "p1", "old") == "failed")
 
-        assert _deliveries(srv._db, "p1")["old"][:3] == ("failed", "failed", "expired")
+        assert _deliveries(srv._store.connection, "p1")["old"][:3] == ("failed", "failed", "expired")
 
     async def test_sweep_loop_is_off_when_the_interval_is_zero(self, bus):
         srv, _, _ = bus
@@ -583,7 +583,7 @@ class TestPulseExpiry:
         task = asyncio.create_task(srv.serve())
         await srv.wait_ready()
         try:
-            state = _deliveries(srv._db, "p1")["old"][:3]
+            state = _deliveries(srv._store.connection, "p1")["old"][:3]
         finally:
             srv.stop()
             await asyncio.wait_for(task, timeout=2.0)
@@ -594,7 +594,7 @@ class TestPulseExpiry:
         self, bus, monkeypatch, caplog,
     ):
         srv, _, _ = bus
-        _store(srv._db, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
+        _store(srv._store.connection, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
 
         def broken(*args, **kwargs):
             raise RuntimeError("db locked")
@@ -608,14 +608,14 @@ class TestPulseExpiry:
 
     async def test_sweep_without_sqlite_does_nothing(self, bus):
         srv, _, _ = bus
-        srv._db.close()
-        srv._db = None
+        srv._store.close()()
+        srv._store = None
 
         assert srv._expire_undelivered() is None
 
     async def test_expiry_is_logged_with_the_closed_message_ids(self, bus, caplog):
         srv, _, _ = bus
-        _store(srv._db, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
+        _store(srv._store.connection, "p1", kind=storage.QUEUED_KIND, text=PULSE_TEXT, expires_at=PAST)
 
         with caplog.at_level(logging.INFO, logger="interagents.server"):
             srv._expire_undelivered()

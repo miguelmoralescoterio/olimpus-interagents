@@ -38,7 +38,8 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import shared, storage
+from bin import bootstrap, policy, shared
+from bin.ports import MessageStore, StoreConfigError
 
 log = logging.getLogger("interagents.server")
 
@@ -91,7 +92,7 @@ class Server:
         self._stop = asyncio.Event()
         self._ready = asyncio.Event()
         self._last_activity = time.monotonic()
-        self._db = None
+        self._store: Optional[MessageStore] = None
         self._broadcast_catchup_seconds = self._env_float(
             "INTERAGENTS_BROADCAST_CATCHUP_SECONDS",
             default=0,
@@ -119,16 +120,14 @@ class Server:
         shared.secure_dir(shared.data_dir())
         self._token = shared.ensure_token(shared.token_path())
         try:
-            self._db = storage.connect()
+            self._store = bootstrap.open_store()
             startup_ts = datetime.now(tz=timezone.utc).isoformat()
-            storage.mark_stale_sessions(
-                self._db,
+            self._store.mark_stale_sessions(
                 checked_at=startup_ts,
                 grace_seconds=shared.PONG_TIMEOUT_S,
             )
             if self._retention_days > 0:
-                purged = storage.purge_expired(
-                    self._db,
+                purged = self._store.purge_expired(
                     now=startup_ts,
                     retention_days=self._retention_days,
                 )
@@ -136,9 +135,12 @@ class Server:
                     "startup retention purge: %s deliveries, %s messages",
                     purged["deliveries"], purged["messages"],
                 )
+        except StoreConfigError as e:
+            log.error("message store misconfigured, refusing to start: %s", e)
+            raise
         except Exception as e:
             log.warning("sqlite persistence disabled: %s", e)
-            self._db = None
+            self._store = None
 
         listen_sock = self._sock
         if listen_sock is None:
@@ -180,8 +182,8 @@ class Server:
             sweep_task.cancel()
             server.close()
             await server.wait_closed()
-            if self._db is not None:
-                self._db.close()
+            if self._store is not None:
+                self._store.close()
             # Only remove the pidfile/meta if they still belong to this server
             # — avoids race where a fresh server has already taken over the
             # endpoint and rewritten identity before we exit cleanup.
@@ -265,11 +267,11 @@ class Server:
             self._expire_undelivered()
 
     def _expire_undelivered(self, name: Optional[str] = None) -> None:
-        if self._db is None:
+        if self._store is None:
             return
         try:
-            closed = storage.expire_undelivered(
-                self._db, now=datetime.now(tz=timezone.utc).isoformat(), name=name,
+            closed = self._store.expire_undelivered(
+                now=datetime.now(tz=timezone.utc).isoformat(), name=name,
             )
         except Exception as e:
             log.warning("sqlite expiry sweep failed: %s", e)
@@ -924,11 +926,10 @@ class Server:
             )
 
     def _persist_session(self, state: ClientState) -> None:
-        if self._db is None or state.role != shared.Role.AGENT:
+        if self._store is None or state.role != shared.Role.AGENT:
             return
         try:
-            storage.upsert_session(
-                self._db,
+            self._store.upsert_session(
                 session_id=state.session_id,
                 name=state.name,
                 label=state.label,
@@ -945,7 +946,7 @@ class Server:
 
     def _catch_up_broadcasts(self, state: ClientState) -> None:
         if (
-            self._db is None
+            self._store is None
             or state.role != shared.Role.AGENT
             or self._broadcast_catchup_seconds <= 0
         ):
@@ -955,8 +956,7 @@ class Server:
                 datetime.now(tz=timezone.utc)
                 - timedelta(seconds=self._broadcast_catchup_seconds)
             ).isoformat()
-            storage.catch_up_broadcasts(
-                self._db,
+            self._store.catch_up_broadcasts(
                 session_id=state.session_id,
                 since=since,
             )
@@ -971,12 +971,11 @@ class Server:
         ).isoformat()
 
     def _catch_up_direct(self, state: ClientState) -> None:
-        if self._db is None or state.role != shared.Role.AGENT:
+        if self._store is None or state.role != shared.Role.AGENT:
             return
         try:
             since = self._direct_window_start()
-            storage.catch_up_direct(
-                self._db,
+            self._store.catch_up_direct(
                 session_id=state.session_id,
                 name=state.name,
                 since=since,
@@ -994,20 +993,20 @@ class Server:
         stored against the name's last session and pushed on reconnect.
         Unknown names still error so typos are not silently swallowed.
         """
-        if self._db is None or not target or target == state.name:
+        if self._store is None or not target or target == state.name:
             return False
         try:
-            last_sid = storage.latest_session_for_name(self._db, name=target)
+            last_sid = self._store.latest_session_for_name(name=target)
         except Exception as e:
             log.warning("sqlite offline lookup failed: %s", e)
             return False
         if last_sid is None:
             return False
         msg = self._direct_message(state, target, last_sid, text, in_reply_to)
-        self._log_message(msg, kind=storage.QUEUED_KIND)
+        self._log_message(msg, kind=policy.QUEUED_KIND)
         # `queued` is a promise that the message will be replayed from SQLite,
         # so it is only given once the row is really there.
-        if not self._persist_message(msg, kind=storage.QUEUED_KIND, recipients=[last_sid]):
+        if not self._persist_message(msg, kind=policy.QUEUED_KIND, recipients=[last_sid]):
             await self._send_error(
                 state.ws, shared.ErrorCode.PERSIST_FAILED,
                 f"{target} is offline and the message could not be stored",
@@ -1023,11 +1022,10 @@ class Server:
         A row is only marked after a successful push; a failed lookup or push
         leaves it pending so the next reconnect tries again.
         """
-        if self._db is None or state.role != shared.Role.AGENT:
+        if self._store is None or state.role != shared.Role.AGENT:
             return
         try:
-            rows = storage.pending_replay_for_session(
-                self._db,
+            rows = self._store.pending_replay_for_session(
                 session_id=state.session_id,
                 now=datetime.now(tz=timezone.utc).isoformat(),
                 since=self._direct_window_start(),
@@ -1061,30 +1059,29 @@ class Server:
         moment it is printed, so the push counts as `read`. Hook/polling hosts
         still have to drain, so the push only counts as `delivered`.
         """
-        if self._db is None:
+        if self._store is None:
             return
         now = datetime.now(tz=timezone.utc).isoformat()
-        agent = storage.infer_agent(target.label, target.name)
+        agent = policy.infer_agent(target.label, target.name)
         try:
-            if storage.receive_strategy_for(agent) == LIVE_MONITOR_STRATEGY:
-                storage.mark_read(
-                    self._db, message_id=message_id,
+            if policy.receive_strategy_for(agent) == LIVE_MONITOR_STRATEGY:
+                self._store.mark_read(
+                    message_id=message_id,
                     session_id=target.session_id, read_at=now,
                 )
             else:
-                storage.mark_delivered(
-                    self._db, message_id=message_id,
+                self._store.mark_delivered(
+                    message_id=message_id,
                     session_id=target.session_id, delivered_at=now,
                 )
         except Exception as e:
             log.warning("sqlite delivery marking failed: %s", e)
 
     def _mark_session_disconnected(self, state: ClientState) -> None:
-        if self._db is None or state.role != shared.Role.AGENT:
+        if self._store is None or state.role != shared.Role.AGENT:
             return
         try:
-            storage.mark_session_disconnected(
-                self._db,
+            self._store.mark_session_disconnected(
                 session_id=state.session_id,
                 disconnected_at=datetime.now(tz=timezone.utc).isoformat(),
             )
@@ -1092,11 +1089,10 @@ class Server:
             log.warning("sqlite session disconnect persistence failed: %s", e)
 
     def _touch_session(self, state: ClientState) -> None:
-        if self._db is None or state.role != shared.Role.AGENT:
+        if self._store is None or state.role != shared.Role.AGENT:
             return
         try:
-            storage.touch_session(
-                self._db,
+            self._store.touch_session(
                 session_id=state.session_id,
                 seen_at=datetime.now(tz=timezone.utc).isoformat(),
             )
@@ -1105,23 +1101,22 @@ class Server:
 
     def _persist_message(self, msg: dict, kind: str, recipients: list[str]) -> bool:
         """Store the message in SQLite. True only when the row was committed."""
-        if self._db is None:
+        if self._store is None:
             return False
         try:
-            storage.store_message(
-                self._db,
+            self._store.store_message(
                 message_id=msg["msg_id"],
                 kind=kind,
                 from_session_id=msg["from"],
                 from_name=msg["from_name"],
-                from_agent=storage.infer_agent(msg.get("from_label", ""), msg.get("from_name", "")),
+                from_agent=policy.infer_agent(msg.get("from_label", ""), msg.get("from_name", "")),
                 text=msg["text"],
                 created_at=msg["ts"],
                 recipients=recipients,
                 to_session_id=msg.get("to_session_id", ""),
                 to_name=msg.get("to", ""),
                 in_reply_to_message_id=msg.get("in_reply_to_message_id"),
-                expires_at=None if kind == "broadcast" else storage.pulse_expires_at(
+                expires_at=None if kind == "broadcast" else policy.pulse_expires_at(
                     msg["text"], msg["ts"], self._pulse_ttl_seconds,
                 ),
             )
@@ -1137,8 +1132,7 @@ class Server:
         if not msg.get("in_reply_to_message_id"):
             return
         try:
-            storage.apply_reply_disposition(
-                self._db,
+            self._store.apply_reply_disposition(
                 original_message_id=msg["in_reply_to_message_id"],
                 replying_session_id=msg["from"],
                 reply_message_id=msg["msg_id"],
