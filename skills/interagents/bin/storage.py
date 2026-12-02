@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime, timedelta
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -23,11 +25,22 @@ from bin.policy import (  # noqa: F401  (re-exported: callers and tests import t
     pulse_expires_at,
     receive_strategy_for,
 )
+from bin.ports import PurgeReport, RetentionConfigError, RetentionSettings
 
 SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
 EXPIRED_REASON = "expired"
 REDACTED_MESSAGE_TEXT = "<redacted; pass --include-text to export message text>"
+DEFAULT_SETTINGS = {"retention_days": 60, "purge_batch_limit": 5000}
+# A message leaves together with its last piece of reception evidence (inbox row
+# or delivery), so a batch must fit at least those two rows to make progress.
+MIN_PURGE_BATCH = 2
+# How far a message got, from the evidence its rows hold.
+UNDELIVERED, DELIVERED, READ = 0, 1, 2
+DELIVERY_REACH = (
+    f"case when delivery_state = 'read' or read_at is not null then {READ} "
+    f"when delivery_state = 'delivered' then {DELIVERED} else {UNDELIVERED} end"
+)
 
 
 def db_path() -> Path:
@@ -63,6 +76,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     conn.execute("pragma synchronous = normal")
     migrate(conn)
     ensure_inbox(conn)
+    ensure_settings(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -153,6 +167,179 @@ def ensure_inbox(conn: sqlite3.Connection) -> None:
           on inbox(recipient_name, delivered_at);
         """
     )
+
+
+def ensure_settings(conn: sqlite3.Connection) -> None:
+    """Create the settings table and the age index retention needs. Additive and
+    outside `user_version`, like the inbox. A value already set is never
+    overwritten, and an up-to-date database is not written to."""
+    conn.executescript(
+        """
+        create table if not exists settings (
+          key text primary key,
+          value text,
+          updated_at text
+        );
+        create index if not exists idx_messages_created on messages(created_at);
+        """
+    )
+    present = {row[0] for row in conn.execute("select key from settings")}
+    missing = [
+        (key, str(value), _utcnow().isoformat())
+        for key, value in DEFAULT_SETTINGS.items() if key not in present
+    ]
+    if missing:
+        with conn:
+            conn.executemany("insert or ignore into settings values (?, ?, ?)", missing)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(tz=timezone.utc)
+
+
+def retention_settings(conn: sqlite3.Connection) -> RetentionSettings:
+    """Read the current values. A missing row means the default; a value that is
+    not an integer raises, so a typo never turns into a deletion."""
+    stored = dict(conn.execute("select key, value from settings").fetchall())
+    return RetentionSettings(
+        days=_int_setting(stored, "retention_days"),
+        batch_limit=_int_setting(stored, "purge_batch_limit"),
+    )
+
+
+def _int_setting(stored: dict, key: str) -> int:
+    if key not in stored:
+        return DEFAULT_SETTINGS[key]
+    try:
+        return int(str(stored[key]).strip())
+    except ValueError:
+        raise RetentionConfigError(f"setting '{key}' is not an integer") from None
+
+
+def purge_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> PurgeReport:
+    """Delete at most `limit` rows of history older than `days` days.
+
+    Oldest messages go first with their deliveries and inbox row, whether or not
+    anybody received them; then old, non-active sessions nothing refers to.
+    `days <= 0` disables retention. Never runs VACUUM and never touches
+    `messages.log`.
+    """
+    if days <= 0:
+        return PurgeReport()
+    if limit < MIN_PURGE_BATCH:
+        raise RetentionConfigError(f"purge batch limit must be at least {MIN_PURGE_BATCH}")
+    started = time.monotonic()
+    cutoff = (_utcnow() - timedelta(days=days)).isoformat()
+    conn.execute("begin immediate")
+    with conn:
+        deleted, gone = _purge_messages(conn, cutoff, limit)
+        deleted += _purge_sessions(conn, cutoff, limit - deleted)
+    return PurgeReport(
+        deleted=deleted,
+        purged_unread=gone[DELIVERED],
+        purged_undelivered=gone[UNDELIVERED],
+        remaining=_count_purgeable(conn, cutoff),
+        took_ms=int((time.monotonic() - started) * 1000),
+    )
+
+
+def _purge_messages(conn: sqlite3.Connection, cutoff: str, limit: int) -> tuple[int, Counter]:
+    """(rows deleted, how many messages left at each reach)."""
+    old = conn.execute(
+        "select id from messages where created_at < ? order by created_at, seq limit ?",
+        (cutoff, limit),
+    ).fetchall()
+    deleted, gone = 0, Counter()
+    for row in old:
+        rows, finished, reach = _purge_message(conn, row["id"], limit - deleted)
+        deleted += rows
+        if not finished:
+            break
+        gone[reach] += 1
+    return deleted, gone
+
+
+def _purge_message(
+    conn: sqlite3.Connection, message_id: str, budget: int,
+) -> tuple[int, bool, int]:
+    """Delete one message within `budget`: (rows deleted, message gone, reach).
+
+    When it does not fit, the row that proves how far it got stays for the batch
+    that removes the message, so a split never changes how it is counted.
+    """
+    deliveries, delivery_reach = conn.execute(
+        f"""
+        select count(*), coalesce(max({DELIVERY_REACH}), {UNDELIVERED})
+        from message_deliveries where message_id = ?
+        """,
+        (message_id,),
+    ).fetchone()
+    inbox, noted = conn.execute(
+        "select count(*), count(delivered_at) from inbox where message_id = ?",
+        (message_id,),
+    ).fetchone()
+    reach = max(delivery_reach, DELIVERED if noted else UNDELIVERED)
+    if deliveries + inbox + 1 <= budget:
+        return _delete_message(conn, message_id), True, reach
+    witness_is_delivery = deliveries > 0 and delivery_reach == reach
+    spare = deliveries - witness_is_delivery
+    rows = _delete_deliveries(conn, message_id, min(budget, spare))
+    if witness_is_delivery and rows == spare and inbox <= budget - rows:
+        rows += conn.execute("delete from inbox where message_id = ?", (message_id,)).rowcount
+    return rows, False, reach
+
+
+def _delete_message(conn: sqlite3.Connection, message_id: str) -> int:
+    return sum(
+        conn.execute(f"delete from {table} where {column} = ?", (message_id,)).rowcount
+        for table, column in (
+            ("message_deliveries", "message_id"), ("inbox", "message_id"), ("messages", "id"),
+        )
+    )
+
+
+def _delete_deliveries(conn: sqlite3.Connection, message_id: str, count: int) -> int:
+    return conn.execute(
+        f"""
+        delete from message_deliveries where rowid in (
+          select rowid from message_deliveries
+          where message_id = ?
+          order by {DELIVERY_REACH}
+          limit ?
+        )
+        """,
+        (message_id, count),
+    ).rowcount
+
+
+_PURGEABLE_SESSIONS = """
+    from sessions
+    where status != 'active'
+      and last_seen_at < ?
+      and id not in (select from_session_id from messages)
+      and id not in (select to_session_id from messages where to_session_id is not null)
+      and not exists (select 1 from message_deliveries d where d.session_id = sessions.id)
+"""
+
+
+def _purge_sessions(conn: sqlite3.Connection, cutoff: str, budget: int) -> int:
+    return conn.execute(
+        f"delete from sessions where id in (select id {_PURGEABLE_SESSIONS} limit ?)",
+        (cutoff, budget),
+    ).rowcount
+
+
+def _count_purgeable(conn: sqlite3.Connection, cutoff: str) -> int:
+    queries = [
+        "select count(*) from messages where created_at < ?",
+        *(
+            f"""select count(*) from {table} t join messages m on m.id = t.message_id
+                where m.created_at < ?"""
+            for table in ("message_deliveries", "inbox")
+        ),
+        f"select count(*) {_PURGEABLE_SESSIONS}",
+    ]
+    return sum(conn.execute(query, (cutoff,)).fetchone()[0] for query in queries)
 
 
 def _migrate_001(conn: sqlite3.Connection) -> None:
@@ -1124,6 +1311,12 @@ class SqliteMessageStore:
 
     def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]:
         return purge_expired(self.connection, now=now, retention_days=retention_days)
+
+    def retention_settings(self) -> RetentionSettings:
+        return retention_settings(self.connection)
+
+    def purge_older_than(self, days: int, limit: int) -> PurgeReport:
+        return purge_older_than(self.connection, days=days, limit=limit)
 
     def expire_undelivered(self, *, now: str, name: str | None = None) -> list[str]:
         return expire_undelivered(self.connection, now=now, name=name)

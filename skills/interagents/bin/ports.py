@@ -9,11 +9,39 @@ Rows come back as plain mappings so no adapter's row type leaks through.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Iterable, Mapping, Protocol
 
 
 class StoreConfigError(ValueError):
     """The configured store cannot be used; the server must not start without it."""
+
+
+class RetentionConfigError(ValueError):
+    """A retention setting cannot be understood; nothing may be deleted."""
+
+
+@dataclass(frozen=True)
+class RetentionSettings:
+    days: int
+    batch_limit: int
+
+
+@dataclass(frozen=True)
+class PurgeReport:
+    """Counts of one retention batch, never message content.
+
+    `deleted` is rows removed (all tables, never above the batch limit) and
+    `remaining` the rows still eligible once the batch finished. The two message
+    counters never overlap: `purged_undelivered` reached no process at all;
+    `purged_unread` reached one but nothing ever marked it read.
+    """
+
+    deleted: int = 0
+    purged_unread: int = 0
+    purged_undelivered: int = 0
+    remaining: int = 0
+    took_ms: int = 0
 
 
 class MessageStore(Protocol):
@@ -22,6 +50,10 @@ class MessageStore(Protocol):
     def mark_stale_sessions(self, *, checked_at: str, grace_seconds: float) -> int: ...
 
     def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]: ...
+
+    def retention_settings(self) -> RetentionSettings: ...
+
+    def purge_older_than(self, days: int, limit: int) -> PurgeReport: ...
 
     def expire_undelivered(self, *, now: str, name: str | None = None) -> list[str]: ...
 

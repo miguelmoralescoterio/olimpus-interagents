@@ -5,6 +5,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Configurable retention of old history (OLIMPUSSW-1586, PR5a). **Nothing triggers
+  it yet**: the scheduler and a manual `VACUUM` command are pending (PR5b).
+  - `settings(key, value, updated_at)` with `retention_days` (60) and
+    `purge_batch_limit` (5000), plus an index on `messages(created_at)`. Additive
+    and idempotent, no `user_version` bump; rollback = run the previous build.
+  - Port: `retention_settings()` and `purge_older_than(days, limit) -> PurgeReport`;
+    `retention.sweep(store)` reads the settings on every call. `days <= 0` disables
+    it; a non-integer setting deletes nothing and raises.
+  - A batch never removes more than `limit` rows. `purged_undelivered` and
+    `purged_unread` count, apart, the messages that reached no process and those
+    delivered but never read.
+  - `messages.log` is not touched. The opt-in startup purge
+    (`INTERAGENTS_RETENTION_DAYS`) is unchanged.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added
