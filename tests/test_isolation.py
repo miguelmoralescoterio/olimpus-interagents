@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
-from bin import shared
+from bin import discover, shared
 from tests import isolation
 
 LIVE = isolation.LIVE_PORT
@@ -30,6 +34,7 @@ def test_session_sockets_and_child_processes_are_guarded():
     assert hasattr(socket.socket.connect_ex, "__wrapped__")
     assert hasattr(socket.socket.bind, "__wrapped__")
     assert hasattr(subprocess.Popen.__init__, "__wrapped__")
+    assert hasattr(os.kill, "__wrapped__")
 
 
 @pytest.mark.parametrize("env", [
@@ -166,3 +171,76 @@ def test_activation_aborts_when_isolation_does_not_take_effect(monkeypatch):
         isolation.activate()
 
     assert installed == []
+
+
+def test_the_suite_cannot_signal_a_process_it_did_not_start():
+    # SIGCONT is harmless to a running process, should the guard ever be gone.
+    with pytest.raises(isolation.IsolationError):
+        os.kill(os.getppid(), signal.SIGCONT)
+
+
+def test_listener_discovery_never_reads_the_live_state():
+    clients = shared.clients_dir().resolve()
+
+    assert isolation.live_data_dir() not in (clients, *clients.parents)
+    assert discover.find_listener_state() is None
+
+
+def _process_with_home(home):
+    return lambda pid: SimpleNamespace(environ=lambda: {"HOME": home} if home else {})
+
+
+def _unreadable(error):
+    def process(pid):
+        raise error
+
+    return process
+
+
+@pytest.mark.parametrize("process", [
+    _process_with_home(str(isolation.real_home())),
+    _process_with_home(None),
+    _unreadable(psutil.AccessDenied(4)),
+    _unreadable(PermissionError("no")),
+])
+def test_a_stranger_is_never_signalled(monkeypatch, process):
+    monkeypatch.setattr(isolation.psutil, "Process", process)
+    sent = []
+    fake_os = SimpleNamespace(kill=lambda pid, signum: sent.append(pid))
+    isolation.guard_signals(fake_os)
+
+    with pytest.raises(isolation.IsolationError):
+        fake_os.kill(999_999, signal.SIGTERM)
+
+    assert sent == []
+
+
+@pytest.mark.parametrize("pid", [os.getpid(), os.getppid(), 0, -1])
+def test_the_runner_and_process_groups_are_never_signalled(monkeypatch, pid):
+    monkeypatch.setattr(isolation.psutil, "Process", _process_with_home("/nonexistent-home"))
+
+    with pytest.raises(isolation.IsolationError):
+        isolation.require_safe_signal(pid, signal.SIGTERM)
+
+
+@pytest.mark.parametrize("process", [
+    _process_with_home("/nonexistent-home"),
+    _unreadable(psutil.NoSuchProcess(4)),
+])
+def test_isolated_or_gone_processes_may_be_signalled(monkeypatch, process):
+    monkeypatch.setattr(isolation.psutil, "Process", process)
+
+    assert isolation.require_safe_signal(999_999, signal.SIGTERM) is None
+
+
+def test_probing_whether_a_stranger_is_alive_is_allowed():
+    assert isolation.require_safe_signal(os.getppid(), 0) is None
+
+
+def test_a_child_started_by_the_suite_may_be_stopped(monkeypatch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    monkeypatch.setattr(isolation.psutil, "Process", _unreadable(psutil.AccessDenied(4)))
+
+    os.kill(child.pid, signal.SIGTERM)
+
+    assert child.wait(timeout=10) == -signal.SIGTERM

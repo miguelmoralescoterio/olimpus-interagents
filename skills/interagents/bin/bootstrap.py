@@ -8,8 +8,8 @@ store: a typo must not leave the bus writing somewhere nobody expects.
 from __future__ import annotations
 
 import os
-from bin import storage
-from bin.ports import MessageStore, StoreConfigError
+from bin import shared, snapshots, storage
+from bin.ports import MessageStore, SnapshotStore, StoreConfigError
 
 STORE_ENV = "INTERAGENTS_STORE"
 DEFAULT_STORE = "sqlite"
@@ -38,3 +38,9 @@ def open_existing_store() -> MessageStore | None:
     """The active store for a reader (a CLI): None when none is enabled or
     present yet, never a new empty one."""
     return ADAPTERS[store_kind()].open_if_present()
+
+
+def open_snapshots() -> SnapshotStore:
+    """Snapshots of the active store, under the data dir."""
+    store_kind()  # a misconfigured store must not be snapshotted as if it were SQLite
+    return snapshots.SqliteSnapshots(storage.db_path(), shared.data_dir() / "backups")

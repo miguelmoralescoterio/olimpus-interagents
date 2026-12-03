@@ -18,6 +18,14 @@ sys.path.insert(0, str(SKILL_DIR))
 isolation.activate()
 
 
+@pytest.fixture(autouse=True)
+def unsupervised(monkeypatch):
+    """The suite must not depend on which launchd jobs this machine has loaded."""
+    from bin import spawn
+
+    monkeypatch.setattr(spawn, "supervisor_owns", lambda *a: False)
+
+
 @pytest.fixture
 def tmp_data_dir(tmp_path, monkeypatch):
     d = tmp_path / "interagents"

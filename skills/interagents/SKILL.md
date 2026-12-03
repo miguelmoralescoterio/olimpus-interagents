@@ -448,6 +448,35 @@ surface this to the user after running.
 user first invokes any `/interagents` command in a session). The
 default for fresh installs is `off` (lazy).
 
+## server supervision, watchdog and snapshots (macOS)
+
+**Who starts the server.** If the launchd job
+`local.olimpus.interagents.server` is loaded and serves this host and port,
+launchd owns it: clients never spawn a server, they wait and retry. Without that
+job the first client spawns it, as always. Do not start `server.py` by hand next
+to the job.
+
+**Watchdog** (`bin/watchdog.py`, job `local.olimpus.interagents.watchdog`, every
+120 s). It records `server_down`, `server_up` and `server_restarted` in
+`~/.olimpus/interagents/watchdog.log`; it does not restart anything (launchd
+does). To check health, read that log and `watchdog.state.json`
+(`up`, `backup_ok`, `stale`, `last_verified`).
+
+**Snapshots** go to `~/.olimpus/interagents/backups/`, one per pass. A snapshot
+is **good only if it has a `.ok` mark**: the newest one is integrity-checked
+every 30 min, the rest are unverified. `verified_backup_stale` means the last
+good one is older than 90 min (or gone): tell the user. The newest 3 and the last
+verified one are kept.
+
+- **Covers:** corruption or accidental deletion of the database, back to the
+  last verified snapshot.
+- **Does not cover:** loss of the machine or its disk (same disk); what was
+  written after the snapshot; `messages.log` and the token. The check is
+  `quick_check`, which does not compare indexes with their tables.
+
+Install, configure and restore: `docs/supervisors/README.md` in the repo.
+Installing jobs or restoring is the user's call: never do it on your own.
+
 ## retention — old history (nothing runs it yet)
 
 The store can delete history older than a number of days, one bounded batch per

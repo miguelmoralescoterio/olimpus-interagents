@@ -104,6 +104,17 @@ Without `--name`, `disconnect` stops this session's listener as before.
 If your listener logs `disconnected by '<name>'; not reconnecting`, do not
 reconnect on your own: tell the user.
 
+## Server supervision, watchdog and snapshots (macOS)
+
+With the `local.olimpus.interagents.server` launchd job loaded, launchd owns the
+server and clients wait for it instead of spawning one. The watchdog job
+(`bin/watchdog.py`, every 120 s) records outages and restarts in
+`~/.olimpus/interagents/watchdog.log` and snapshots the database into
+`backups/`. Only a snapshot with a `.ok` mark is good (checked every 30 min);
+`verified_backup_stale` (older than 90 min) must be reported to the user.
+Snapshots share the database's disk: they do not cover losing the machine.
+Install and restore (`docs/supervisors/README.md`) only if the user asks.
+
 ## Retention of old history (nothing runs it yet)
 
 The store can delete history older than a number of days, one bounded batch per

@@ -57,7 +57,9 @@ def _write_state(port, token, sid, nonce):
     shared.secure_dir(shared.clients_dir())
     shared.client_session_path(REQUESTER_KEY).write_text(json.dumps({
         "session_id": sid, "nonce": nonce, "token": token, "host": "127.0.0.1", "port": port,
-        "listener_pid": os.getpid(),
+        # No process: a regression that falls back to disconnecting this session
+        # must fail an assertion, not signal whoever runs the suite.
+        "listener_pid": 0,
     }))
 
 
