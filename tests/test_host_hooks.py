@@ -394,7 +394,7 @@ async def test_a_connected_listener_leaves_its_identity_for_the_hooks(buses):  #
         listener.stop()
         await asyncio.wait_for(running, timeout=5.0)
 
-    assert (who.name, who.session_id, who.port) == ("luffy", listener.session_id, port)
+    assert who == identity.Identity("luffy", listener.session_id, "claude", port)
     assert identity.current() == who, "it outlives the listener"
 
 
