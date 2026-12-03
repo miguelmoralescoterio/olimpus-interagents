@@ -153,6 +153,7 @@ class Server:
         self._injected_observers = observers
         self._observers = observers or ()
         self._events = None
+        self._inbox_backfilled = False
         self._roster = presence.Roster(
             started=time.time(),
             warmup_seconds=self._env_float(
@@ -211,6 +212,7 @@ class Server:
 
         self._open_event_log()
         self._restore_roster()
+        self._backfill_inbox()
 
         listen_sock = self._sock
         if listen_sock is None:
@@ -675,7 +677,6 @@ class Server:
         self._catch_up_broadcasts(state)
         if state.role == shared.Role.AGENT:
             self._expire_undelivered(state.name)
-        self._catch_up_direct(state)
         await self._replay_pending(state)
         return state
 
@@ -1342,18 +1343,20 @@ class Server:
             datetime.now(tz=timezone.utc) - timedelta(seconds=self._direct_catchup_seconds)
         ).isoformat()
 
-    def _catch_up_direct(self, state: ClientState) -> None:
-        if self._store is None or state.role != shared.Role.AGENT:
+    def _backfill_inbox(self) -> None:
+        """File under their recipient's name the messages owed from before the
+        inbox: the replay only looks there. Until it succeeds it is retried
+        before every replay; meanwhile those messages stay pending."""
+        if self._store is None or self._inbox_backfilled:
             return
         try:
-            since = self._direct_window_start()
-            self._store.catch_up_direct(
-                session_id=state.session_id,
-                name=state.name,
-                since=since,
-            )
+            added = self._store.backfill_inbox(since=self._direct_window_start())
         except Exception as e:
-            log.warning("sqlite direct-message catch-up failed: %s", e)
+            log.warning("sqlite inbox backfill failed, will retry: %s", type(e).__name__)
+            return
+        self._inbox_backfilled = True
+        if added:
+            log.info("filed %d owed message(s) under their recipient's name", added)
 
     async def _queue_for_offline(
         self, state: ClientState, target: str, text: str, in_reply_to: Optional[str],
@@ -1398,8 +1401,10 @@ class Server:
         """
         if self._store is None or state.role != shared.Role.AGENT:
             return
+        self._backfill_inbox()
         try:
-            rows = self._store.pending_replay_for_session(
+            rows = self._store.pending_replay_for_agent(
+                name=state.name,
                 session_id=state.session_id,
                 now=datetime.now(tz=timezone.utc).isoformat(),
                 since=self._direct_window_start(),

@@ -57,6 +57,15 @@ def _deliveries(conn, message_id):
     }
 
 
+def _second_delivery(conn, message_id, session_id):
+    conn.execute(
+        "insert into message_deliveries (message_id, session_id, delivery_state, disposition)"
+        " values (?, ?, 'pending', 'none')",
+        (message_id, session_id),
+    )
+    conn.commit()
+
+
 class TestPulseExpiryTime:
     @pytest.mark.parametrize(
         ("text", "ttl", "expected"),
@@ -74,8 +83,8 @@ class TestPulseExpiryTime:
 
 class TestReplayQuery:
     def _ids(self, conn, session="new"):
-        rows = storage.pending_replay_for_session(
-            conn, session_id=session, now=NOW, since=WINDOW_START,
+        rows = storage.pending_replay_for_agent(
+            conn, name="luffy", session_id=session, now=NOW, since=WINDOW_START,
         )
         return [r["id"] for r in rows]
 
@@ -98,7 +107,6 @@ class TestReplayQuery:
     @pytest.mark.parametrize("received_state", ["delivered", "read"])
     def test_direct_already_received_by_another_session_is_not_owed(self, db, received_state):
         _store(db, "seen", session="old")
-        storage.catch_up_direct(db, session_id="new", name="luffy", since=WINDOW_START)
         mark = storage.mark_delivered if received_state == "delivered" else storage.mark_read
         stamp = {"delivered": "delivered_at", "read": "read_at"}[received_state]
         mark(db, message_id="seen", session_id="old", **{stamp: INSIDE_WINDOW})
@@ -124,8 +132,8 @@ class TestReplayQuery:
         _store(db, "a", session="new", created_at="2026-11-02T10:00:00+00:00")
         _store(db, "c", session="new", created_at="2026-11-02T10:10:00+00:00")
 
-        rows = storage.pending_replay_for_session(
-            db, session_id="new", now=NOW, since=WINDOW_START, limit=2,
+        rows = storage.pending_replay_for_agent(
+            db, name="luffy", session_id="new", now=NOW, since=WINDOW_START, limit=2,
         )
 
         assert [r["id"] for r in rows] == ["a", "b"]
@@ -143,7 +151,7 @@ class TestExpireUndelivered:
 
     def test_every_pending_delivery_of_the_message_is_closed(self, db):
         _store(db, "p1", text=PULSE_TEXT, expires_at=PAST)
-        storage.catch_up_direct(db, session_id="new", name="luffy", since=WINDOW_START)
+        _second_delivery(db, "p1", "new")
 
         storage.expire_undelivered(db, now=NOW)
 
@@ -171,7 +179,7 @@ class TestExpireUndelivered:
     @pytest.mark.parametrize("received_state", ["delivered", "read"])
     def test_message_received_by_a_session_is_not_closed(self, db, received_state):
         _store(db, "p1", expires_at=PAST)
-        storage.catch_up_direct(db, session_id="new", name="luffy", since=WINDOW_START)
+        _second_delivery(db, "p1", "new")
         if received_state == "delivered":
             storage.mark_delivered(db, message_id="p1", session_id="old", delivered_at=PAST)
         else:
@@ -352,29 +360,6 @@ class TestResendOnReconnect:
 
         assert frame["msg_id"] == "ancient1"
 
-    async def test_replay_enforces_the_window_even_if_catch_up_attached_a_stale_direct(
-        self, bus, monkeypatch,
-    ):
-        srv, port, token = bus
-        srv._direct_catchup_seconds = 3600
-        old, old_sid = await _agent(port, token, "luffy")
-        await _leave(srv, old, old_sid)
-        _store(srv._store.connection, "stale01", session=old_sid, created_at="2020-01-01T00:00:00+00:00")
-        _store(srv._store.connection, "fresh01", session=old_sid, created_at=storage_now())
-
-        def attach_everything(state):
-            storage.catch_up_direct(srv._store.connection, session_id=state.session_id, name=state.name, since="")
-
-        monkeypatch.setattr(srv, "_catch_up_direct", attach_everything)
-        rearmed, new_sid = await _agent(port, token, "luffy")
-        frame = await _next(rearmed, "msg")
-        extra = await _no_msg(rearmed)
-        await rearmed.close()
-
-        assert (frame["msg_id"], extra, _state(srv, "stale01", new_sid)) == (
-            "fresh01", None, "pending",
-        )
-
     async def test_failed_lookup_leaves_the_message_pending_for_the_next_reconnect(
         self, bus, monkeypatch, caplog,
     ):
@@ -382,24 +367,24 @@ class TestResendOnReconnect:
         old, old_sid = await _agent(port, token, "luffy")
         await _leave(srv, old, old_sid)
         _store(srv._store.connection, "owed01", session=old_sid, created_at=storage_now())
-        real = storage.pending_replay_for_session
+        real = storage.pending_replay_for_agent
 
         def broken(*args, **kwargs):
             raise RuntimeError("db locked")
 
-        monkeypatch.setattr(storage, "pending_replay_for_session", broken)
+        monkeypatch.setattr(storage, "pending_replay_for_agent", broken)
         with caplog.at_level(logging.WARNING, logger="interagents.server"):
             blind, blind_sid = await _agent(port, token, "luffy")
             nothing = await _no_msg(blind)
         await _leave(srv, blind, blind_sid)
-        monkeypatch.setattr(storage, "pending_replay_for_session", real)
+        monkeypatch.setattr(storage, "pending_replay_for_agent", real)
         healthy, healthy_sid = await _agent(port, token, "luffy")
         frame = await _next(healthy, "msg")
         await healthy.close()
 
         assert nothing is None
         assert "sqlite replay lookup failed: db locked" in caplog.text
-        assert (frame["msg_id"], _state(srv, "owed01", blind_sid)) == ("owed01", "pending")
+        assert (frame["msg_id"], _state(srv, "owed01", old_sid)) == ("owed01", "pending")
 
     async def test_failed_push_during_replay_keeps_the_row_pending(self, bus, monkeypatch):
         srv, port, token = bus
@@ -410,7 +395,7 @@ class TestResendOnReconnect:
 
         first, first_sid = await _agent(port, token, "luffy")
         silent = await _no_msg(first)
-        state_after_failure = _state(srv, "owed01", first_sid)
+        state_after_failure = _state(srv, "owed01", old_sid)
         monkeypatch.setattr(srv, "_safe_send", original)
         await _leave(srv, first, first_sid)
         second, second_sid = await _agent(port, token, "luffy")
@@ -482,11 +467,11 @@ class TestPulseExpiry:
             raise RuntimeError("db locked")
 
         monkeypatch.setattr(storage, "expire_undelivered", broken)
-        rearmed, new_sid = await _agent(port, token, "luffy")
+        rearmed, _ = await _agent(port, token, "luffy")
         arrived = await _no_msg(rearmed)
         await rearmed.close()
 
-        assert (arrived, _state(srv, "p1", new_sid)) == (None, "pending")
+        assert (arrived, _state(srv, "p1", old_sid)) == (None, "pending")
 
     async def test_pulse_not_yet_expired_is_delivered_on_reconnect(self, bus):
         srv, port, token = bus

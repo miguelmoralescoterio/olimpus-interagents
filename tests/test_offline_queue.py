@@ -1,4 +1,4 @@
-"""Re-armed listeners: offline queue, replay on reconnect and bounded catch-up.
+"""Re-armed listeners: offline queue, replay on reconnect and bounded replay by name.
 
 A Claude `Monitor` expires every 30 minutes and is re-armed with the same
 name but a fresh session_id. These tests pin the bus behavior across that gap.
@@ -55,31 +55,25 @@ def db(tmp_data_dir):
     conn.close()
 
 
-class TestBoundedDirectCatchUp:
-    def test_messages_older_than_window_are_not_reattached(self, db):
+def _owed(conn, session_id="luffy-new"):
+    return [r["id"] for r in storage.pending_replay_for_agent(
+        conn, name="luffy", session_id=session_id, now=RECENT_TS, since=WINDOW_START,
+    )]
+
+
+class TestBoundedReplayByName:
+    def test_directs_older_than_the_window_are_not_replayed(self, db):
         _store_direct(db, "stale", created_at=OLD_TS)
         _store_direct(db, "fresh", created_at=RECENT_TS)
 
-        count = storage.catch_up_direct(
-            db, session_id="luffy-new", name="luffy", since=WINDOW_START,
-        )
-        attached = {r["message_id"] for r in db.execute(
-            "select message_id from message_deliveries where session_id = 'luffy-new'"
-        )}
-
-        assert count == 1
-        assert attached == {"fresh"}
+        assert _owed(db) == ["fresh"]
 
     def test_queued_message_outlives_the_window(self, db):
         _store_direct(db, "queued-old", created_at=OLD_TS, kind=storage.QUEUED_KIND)
 
-        count = storage.catch_up_direct(
-            db, session_id="luffy-new", name="luffy", since=WINDOW_START,
-        )
+        assert _owed(db) == ["queued-old"]
 
-        assert count == 1, "An offline-queued direct must not expire with the catch-up window"
-
-    def test_message_read_by_any_session_is_not_reattached(self, db):
+    def test_message_read_by_any_session_is_not_replayed(self, db):
         _store_direct(db, "consumed", session="luffy-a")
         db.execute(
             "insert into message_deliveries (message_id, session_id, delivery_state, disposition)"
@@ -87,9 +81,7 @@ class TestBoundedDirectCatchUp:
         )
         storage.mark_read(db, message_id="consumed", session_id="luffy-a", read_at=RECENT_TS)
 
-        count = storage.catch_up_direct(db, session_id="luffy-c", name="luffy", since=WINDOW_START)
-
-        assert count == 0, "A stale pending row must not resurrect a message already read"
+        assert _owed(db, "luffy-c") == []
 
 
 class TestQueueLookups:
@@ -109,8 +101,8 @@ class TestQueueLookups:
         _store_direct(db, "live-direct", session="s1")
         storage.mark_read(db, message_id="q-read", session_id="s1", read_at=RECENT_TS)
 
-        rows = storage.pending_replay_for_session(
-            db, session_id="s1", now=RECENT_TS, since=FUTURE_TS,
+        rows = storage.pending_replay_for_agent(
+            db, name="luffy", session_id="s1", now=RECENT_TS, since=FUTURE_TS,
         )
 
         assert [r["id"] for r in rows] == ["q-pending"]

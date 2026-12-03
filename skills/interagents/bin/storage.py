@@ -1118,70 +1118,37 @@ def apply_reply_disposition(
     return disposition if changed else None
 
 
-def catch_up_direct(
-    conn: sqlite3.Connection,
-    *,
-    session_id: str,
-    name: str,
-    since: str | None = None,
-) -> int:
-    """Re-attach direct deliveries orphaned by a fresh session_id on reconnect.
+def backfill_inbox(conn: sqlite3.Connection, *, since: str = "") -> int:
+    """File under the recipient's name the directs still owed that predate the
+    inbox. Returns how many rows were added; running it again adds none.
 
-    A direct message is persisted against the recipient's session_id at send
-    time (`store_message(recipients=[target_state.session_id])`), but
-    `Client.session_id` is a new uuid4 on every process restart. A delivery
-    still `pending`/`delivered` under a now-dead session_id of the same agent
-    name becomes permanently undrainable once reached this way. This inserts
-    a pending delivery under the new session_id for each such message,
-    without touching the old (dead) delivery row.
-
-    Messages some session already received (`delivered` or `read`) are skipped,
-    queued ones included: a received `queued` message is not pushed again by
-    every new session. A push an ack-capable client never acknowledged stays
-    `pending`, so it is still owed. `since` bounds the lookback window and `since` bounds the lookback window (queued messages are exempt:
-    they must survive however long the recipient stays offline). Without both
-    guards every
-    reconnect re-attached the whole unread history to the new session_id,
-    multiplying delivery rows on each re-armed monitor.
+    A message is owed when a delivery of it is still pending and no session ever
+    received it. Queued ones are owed however old; the rest only from `since`.
+    The inbox is what a reconnecting agent is replayed from, so a message left
+    without a row would stay pending forever.
     """
-    if not name:
-        return 0
-    rows = list(
-        conn.execute(
+    with conn:
+        cur = conn.execute(
             """
-            select distinct m.id
+            insert or ignore into inbox (message_id, recipient_name, accepted_at, expires_at)
+            select m.id, m.to_name, m.created_at, m.expires_at
             from messages m
-            join message_deliveries d on d.message_id = m.id
             where m.scope = 'direct'
-              and m.to_name = ?
-              and d.session_id != ?
-              and d.delivery_state = 'pending'
-              and (m.created_at >= ? or m.kind = ?)
+              and coalesce(m.to_name, '') != ''
+              and (m.kind = ? or m.created_at >= ?)
+              and not exists (select 1 from inbox i where i.message_id = m.id)
+              and exists (
+                    select 1 from message_deliveries d
+                    where d.message_id = m.id and d.delivery_state = 'pending'
+                  )
               and not exists (
                     select 1 from message_deliveries d2
-                    where d2.message_id = m.id and d2.session_id = ?
-                  )
-              and not exists (
-                    select 1 from message_deliveries d3
-                    where d3.message_id = m.id and d3.delivery_state in ('delivered', 'read')
+                    where d2.message_id = m.id and d2.delivery_state in ('delivered', 'read')
                   )
             """,
-            (name, session_id, since or "", QUEUED_KIND, session_id),
+            (QUEUED_KIND, since),
         )
-    )
-    if not rows:
-        return 0
-    with conn:
-        conn.executemany(
-            """
-            insert or ignore into message_deliveries (
-              message_id, session_id, delivery_state, disposition
-            ) values (?, ?, 'pending', 'none')
-            """,
-            [(row["id"], session_id) for row in rows],
-        )
-    return len(rows)
-
+    return cur.rowcount
 
 def latest_session_for_name(conn: sqlite3.Connection, *, name: str) -> str | None:
     """The session that holds `name`, or held it last.
@@ -1209,46 +1176,60 @@ def latest_session_for_name(conn: sqlite3.Connection, *, name: str) -> str | Non
     return row["id"] if row else None
 
 
-def pending_replay_for_session(
+def pending_replay_for_agent(
     conn: sqlite3.Connection,
     *,
+    name: str,
     session_id: str,
     now: str,
     since: str = "",
     limit: int = 100,
 ) -> list[sqlite3.Row]:
-    """Directs still owed to `session_id`, oldest first, expired ones excluded.
+    """Directs still owed to the agent `name`, oldest first, expired ones excluded.
 
-    Two kinds qualify: offline-queued messages (any age) and plain directs that
-    no session ever received (`delivered`/`read`) and that fall inside `since`.
-    Whatever some session already received (`delivered`/`read`) is never pushed
-    again, queued messages included.
+    The agent is its name: which session a message was stored against does not
+    matter. Two kinds qualify: offline-queued messages (any age) and plain
+    directs inside `since`. Whatever some session already received
+    (`delivered`/`read`) is never pushed again, queued messages included, and
+    neither is one this session already closed. A row gets a delivery for
+    `session_id` only once it is received (see `_adopt_inbox_delivery`).
+
+    `cross join` pins the order: start from the name's open inbox rows. Left to
+    choose, SQLite walks every direct message on each reconnect.
     """
+    if not name:
+        return []
     return list(
         conn.execute(
             """
             select m.*
-            from messages m
-            join message_deliveries d on d.message_id = m.id
-            where d.session_id = ?
-              and d.delivery_state = 'pending'
+            from inbox i
+            cross join messages m on m.id = i.message_id
+            where i.recipient_name = ?
+              and i.delivered_at is null
+              and m.scope = 'direct'
               and (m.expires_at is null or m.expires_at >= ?)
+              and (m.kind = ? or (m.kind = 'direct' and m.created_at >= ?))
+              and exists (
+                    select 1 from message_deliveries d
+                    where d.message_id = m.id and d.delivery_state = 'pending'
+                  )
               and not exists (
                     select 1 from message_deliveries d2
                     where d2.message_id = m.id
                       and d2.delivery_state in ('delivered', 'read')
                   )
-              and (
-                    m.kind = ?
-                    or (m.kind = 'direct' and m.scope = 'direct' and m.created_at >= ?)
+              and not exists (
+                    select 1 from message_deliveries d3
+                    where d3.message_id = m.id and d3.session_id = ?
+                      and d3.delivery_state != 'pending'
                   )
             order by m.created_at asc, m.seq asc
             limit ?
             """,
-            (session_id, now, QUEUED_KIND, since, max(1, limit)),
+            (name, now, QUEUED_KIND, since, session_id, max(1, limit)),
         )
     )
-
 
 def pending_inbox(
     conn: sqlite3.Connection,
@@ -1619,17 +1600,18 @@ class SqliteMessageStore:
     def catch_up_broadcasts(self, *, session_id: str, since: str) -> int:
         return catch_up_broadcasts(self.connection, session_id=session_id, since=since)
 
-    def catch_up_direct(self, *, session_id: str, name: str, since: str | None = None) -> int:
-        return catch_up_direct(self.connection, session_id=session_id, name=name, since=since)
+    def backfill_inbox(self, *, since: str = "") -> int:
+        return backfill_inbox(self.connection, since=since)
 
     def latest_session_for_name(self, *, name: str) -> str | None:
         return latest_session_for_name(self.connection, name=name)
 
-    def pending_replay_for_session(
-        self, *, session_id: str, now: str, since: str = "", limit: int = 100,
+    def pending_replay_for_agent(
+        self, *, name: str, session_id: str, now: str, since: str = "", limit: int = 100,
     ) -> list[dict[str, object]]:
-        rows = pending_replay_for_session(
-            self.connection, session_id=session_id, now=now, since=since, limit=limit,
+        rows = pending_replay_for_agent(
+            self.connection, name=name, session_id=session_id, now=now, since=since,
+            limit=limit,
         )
         return [dict(row) for row in rows]
 
