@@ -197,7 +197,7 @@ class TestAgentRecord:
         assert self._row(conn) == {
             "name": "kanon", "label": "codex", "session_id": "s2", "status": "online",
             "left_reason": None, "first_seen_at": T0, "last_seen_at": T1, "left_at": None,
-            "last_spoke_at": None, "connects": 2,
+            "last_spoke_at": None, "connects": 2, "ended_session_id": None,
         }
 
     def test_the_late_close_of_a_replaced_session_does_not_take_the_name_offline(self, conn):

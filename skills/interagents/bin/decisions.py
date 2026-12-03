@@ -28,22 +28,35 @@ if str(_SKILL_DIR) not in sys.path:
 import argparse
 from datetime import datetime, timezone
 
-from bin import bootstrap, decisionbox, discover, shared
+from bin import bootstrap, decisionbox, discover, identity, shared
 
 EXIT_UNREADABLE = 1
 EXIT_PARTIAL = 3
 
 
 def _session_name() -> str:
-    """The name this process tree is connected as; empty from a plain terminal."""
+    """The name this process tree is on the bus as, monitor alive or not; empty
+    from a plain terminal."""
     state = discover.find_listener_state()
-    return str((state or {}).get("name") or "")
+    if state is not None:
+        return str(state.get("name") or "")
+    who = identity.current()
+    return who.name if who else ""
 
 
 def _identity(claimed: str) -> str:
-    """A connected session is who it is connected as, so it cannot sign as
-    somebody else; only a plain terminal says its name with --by."""
+    """A session on the bus is who it is on it, so it cannot sign as somebody
+    else. Only a plain terminal says its name with --by: not knowing who an agent
+    is does not make it whoever it says."""
     session = _session_name()
+    if not session and not shared.can_see_process_tree():
+        raise decisionbox.DecisionError(
+            "psutil is missing, so I cannot tell whether this runs inside an agent: "
+            "use the bus venv (interagents install-deps)")
+    if not session and shared.find_agent_ancestor_pid() > 0:
+        raise decisionbox.DecisionError(
+            "this runs inside an agent that the bus does not know: connect first, "
+            "or use a terminal outside the agent")
     if claimed and session and claimed != session:
         raise decisionbox.DecisionError(f"this session is {session}; act as yourself")
     if not (claimed or session):

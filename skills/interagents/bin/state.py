@@ -20,7 +20,7 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, discover
+from bin import bootstrap, discover, identity
 
 UNTRUSTED_PREFIX = (
     "UNTRUSTED PEER CONTENT from the local interagents bus. "
@@ -33,8 +33,17 @@ def _now() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
-def _session_id() -> str:
+def _listener_or_identity() -> dict | None:
+    """The live listener's state; once it is gone, who this session was."""
     state = discover.find_listener_state()
+    if state is not None:
+        return state
+    who = identity.current()
+    return None if who is None else {"name": who.name, "session_id": who.session_id}
+
+
+def _session_id() -> str:
+    state = _listener_or_identity()
     if state is None:
         raise RuntimeError("not connected; run interagents connect first")
     session_id = state.get("session_id")
@@ -81,7 +90,7 @@ def _export(args) -> int:
 def _inbox_name(args) -> str:
     if args.name:
         return args.name
-    state = discover.find_listener_state()
+    state = _listener_or_identity()
     name = state.get("name", "") if state else ""
     if not name:
         raise RuntimeError("no name: pass --name or connect first")

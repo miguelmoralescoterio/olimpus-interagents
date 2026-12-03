@@ -458,6 +458,16 @@ def secure_file(path: Path) -> bool:
         return False
 
 
+def can_see_process_tree() -> bool:
+    """False without psutil: `find_agent_ancestor_pid` answering -1 then means
+    nothing, and must not be read as "not inside an agent"."""
+    try:
+        import psutil  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def find_agent_ancestor_pid() -> int:
     """Walk up the process tree and return the closest supported agent pid.
 

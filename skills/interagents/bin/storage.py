@@ -239,6 +239,44 @@ def ensure_agents(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    columns = {row[1] for row in conn.execute("pragma table_info(agents)")}
+    if "ended_session_id" not in columns:
+        # The session that said it was over. It stops matching by itself when the
+        # name reconnects with a new one.
+        conn.execute("alter table agents add column ended_session_id text")
+
+
+def mark_session_ended(
+    conn: sqlite3.Connection, *, name: str, session_id: str, at: str,
+) -> bool:
+    with conn:
+        cur = conn.execute(
+            "update agents set ended_session_id = ?, last_seen_at = ? "
+            "where name = ? and session_id = ?",
+            (session_id, at, name, session_id),
+        )
+    return cur.rowcount > 0
+
+
+def ended_agents(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute(
+        "select name from agents where ended_session_id = session_id")}
+
+
+def undelivered_by_name(
+    conn: sqlite3.Connection, *, now: str, since: str,
+) -> dict[str, tuple[int, str]]:
+    """name -> (messages filed and never received, accepted time of the oldest)."""
+    rows = conn.execute(
+        """
+        select recipient_name, count(*), min(accepted_at) from inbox
+        where delivered_at is null and accepted_at >= ?
+          and (expires_at is null or expires_at >= ?)
+        group by recipient_name
+        """,
+        (since, now),
+    )
+    return {row[0]: (row[1], row[2]) for row in rows}
 
 
 def agent_joined(
@@ -1666,6 +1704,15 @@ class SqliteMessageStore:
             container_title=container_title,
             last_seen_at=last_seen_at,
         )
+
+    def mark_session_ended(self, *, name: str, session_id: str, at: str) -> bool:
+        return mark_session_ended(self.connection, name=name, session_id=session_id, at=at)
+
+    def ended_agents(self) -> set[str]:
+        return ended_agents(self.connection)
+
+    def undelivered_by_name(self, *, now: str, since: str) -> dict[str, tuple[int, str]]:
+        return undelivered_by_name(self.connection, now=now, since=since)
 
     def mark_session_disconnected(
         self, *, session_id: str, disconnected_at: str, disconnected_by: str | None = None,

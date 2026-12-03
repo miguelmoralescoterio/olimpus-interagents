@@ -172,8 +172,9 @@ def main() -> int:
     sub.add_parser("rescues", help="what fell and what was done by hand (see rescues --help)")
 
     sub.add_parser("decisions", help="questions waiting for somebody (see decisions --help)")
+    sub.add_parser("hook", help="host hook: delivery without a live monitor (see hook --help)")
 
-    if sys.argv[1:2] in (["maintenance"], ["rescues"], ["decisions"]):
+    if sys.argv[1:2] in (["maintenance"], ["rescues"], ["decisions"], ["hook"]):
         return _exec_script(f"{sys.argv[1]}.py", sys.argv[2:])
     args = parser.parse_args(_normalize_argv(sys.argv[1:]))
     if args.cmd == "connect":

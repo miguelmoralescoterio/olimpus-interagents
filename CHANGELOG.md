@@ -6,6 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Host hooks, `bin/hook.py` (OLIMPUSSW-1586, PR11): without a live monitor each
+  turn lists who wrote (never the text); `SessionEnd` records the end of the
+  session. Not installed automatically (`docs/hooks/claude-settings.json`).
+- `list` says who cannot receive. Additive column `agents.ended_session_id`
+  (rollback = run the previous build).
+
+### Fixed
+- An agent whose monitor had expired could sign decisions with any `--by`.
+
+### Known debt
+- Decision identity is not authenticated. Before the inbox governs anything with
+  consequences it needs a session token issued by the server.
 - Decision inbox, `bin/decisions.py` (OLIMPUSSW-1586, PR7): ask, list, answer
   once, withdraw, with the time each one waited. Nobody answers their own
   question. `list` exits 0 whole, 3 partial, 1 unreadable. Additive `decisions`

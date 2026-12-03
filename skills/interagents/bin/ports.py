@@ -185,6 +185,16 @@ class DecisionStore(Protocol):
 
 
 class MessageStore(Protocol):
+    def mark_session_ended(self, *, name: str, session_id: str, at: str) -> bool: ...
+
+    def ended_agents(self) -> set[str]:
+        """Names whose current session said it was over."""
+        ...
+
+    def undelivered_by_name(self, *, now: str, since: str) -> dict[str, tuple[int, str]]:
+        """name -> (filed and never received, oldest accepted time)."""
+        ...
+
     def close(self) -> None: ...
 
     def record_event(self, event: EventRecord) -> None: ...

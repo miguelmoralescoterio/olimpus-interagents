@@ -30,6 +30,12 @@ class FixedClock:
         return self.at
 
 
+@pytest.fixture(autouse=True)
+def plain_terminal(monkeypatch):
+    """The suite may itself run inside an agent; these tests do not."""
+    monkeypatch.setattr(shared, "find_agent_ancestor_pid", lambda: -1)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     fixed = FixedClock()
