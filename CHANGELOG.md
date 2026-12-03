@@ -10,6 +10,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (OLIMPUSSW-1586, PR6): additive `agents` table (no `user_version` bump;
   rollback = run the previous build).
 - `list` exits 3 and prints `PARCIAL:` on stderr when it may not be everybody.
+- A stopping listener (SIGTERM/SIGINT) says goodbye; it is reported missing only
+  if it does not return within 120 s.
 - The server pings agents every 30 s and drops the ones that do not answer.
 - A client no longer spawns a server when a loaded launchd job serves that host
   and port: it waits for it (OLIMPUSSW-1586, PR6b).

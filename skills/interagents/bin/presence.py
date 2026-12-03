@@ -1,8 +1,8 @@
 """Who the bus expects to see, by name: pure policy, no I/O.
 
-A name outlives its connection. When one goes away without anybody asking for it
-and has not come back, a listing of the connected agents is partial, and has to
-say so: an empty or short list must never read as "nobody is working".
+A name outlives its connection. When one goes away and has not come back, and
+nobody took it off the bus on purpose, a listing of the connected agents is
+partial and has to say so: a short list must never read as "nobody is working".
 """
 
 from __future__ import annotations
@@ -10,15 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-# Ways of leaving that nobody asked for: the agent is expected back.
+# Ways of leaving after which the agent is expected back.
 DROPPED = "dropped"
 EVICTED = "evicted"
 SERVER_RESTART = "server_restart"
+# The listener was told to stop and said goodbye. That is how a monitor ends
+# every time it expires and is re-armed, so it gets a grace period first.
+STOPPED = "stopped"
 # Deliberate ones.
-BYE = "bye"
 DISCONNECTED = "disconnected"
 RENAMED = "renamed"
-UNEXPECTED = frozenset({DROPPED, EVICTED, SERVER_RESTART})
+EXPECTED_BACK = frozenset({DROPPED, EVICTED, SERVER_RESTART, STOPPED})
 
 
 @dataclass(frozen=True)
@@ -39,17 +41,23 @@ class Report:
 
 
 class Roster:
-    """Names that left unasked within the last `window_seconds`.
+    """Names expected back that left within the last `window_seconds`.
+
+    One that said goodbye counts only once `grace_seconds` have passed.
 
     Right after the server starts (`warmup_seconds`) nobody can tell who is
     still on the way back, so the listing is partial regardless of names.
     Times are seconds since the epoch, supplied by the caller.
     """
 
-    def __init__(self, *, started: float, warmup_seconds: float, window_seconds: float) -> None:
+    def __init__(
+        self, *, started: float, warmup_seconds: float, window_seconds: float,
+        grace_seconds: float = 0,
+    ) -> None:
         self.started = started
         self.warmup_seconds = warmup_seconds
         self.window_seconds = window_seconds
+        self.grace_seconds = grace_seconds
         self._gone: dict[str, tuple[float, str]] = {}
 
     def joined(self, name: str) -> None:
@@ -58,7 +66,7 @@ class Roster:
     def left(self, name: str, reason: str, at: float) -> None:
         if not name:
             return
-        if reason in UNEXPECTED:
+        if reason in EXPECTED_BACK:
             self._gone[name] = (at, reason)
         else:
             self._gone.pop(name, None)
@@ -71,6 +79,7 @@ class Roster:
         missing = tuple(
             Missing(name, reason, max(0, int(now - at)))
             for name, (at, reason) in sorted(self._gone.items())
+            if reason != STOPPED or now - at >= self.grace_seconds
         )
         return Report(warming_up=now - self.started < self.warmup_seconds, missing=missing)
 

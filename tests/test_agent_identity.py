@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import websockets
 
+from bin import client as client_mod
 from bin import discover, presence, shared, storage
 from bin import list as list_cli
 from bin.ports import LifecycleEvent
@@ -25,6 +26,7 @@ T2 = "2026-12-01T11:00:00+00:00"
 STARTED = 1000.0
 WARMUP = 30.0
 WINDOW = 300.0
+GRACE = 120.0
 
 
 class Recorder:
@@ -92,18 +94,33 @@ async def _send(ws, to, text):
 
 
 class TestRoster:
-    @pytest.mark.parametrize("reason", sorted(presence.UNEXPECTED))
+    @pytest.mark.parametrize(
+        "reason", [presence.DROPPED, presence.EVICTED, presence.SERVER_RESTART],
+    )
     def test_an_unasked_departure_is_missing_until_the_window_closes(self, reason):
-        roster = presence.Roster(started=0.0, warmup_seconds=0, window_seconds=WINDOW)
+        roster = presence.Roster(
+            started=0.0, warmup_seconds=0, window_seconds=WINDOW, grace_seconds=GRACE,
+        )
         roster.left("kanon", reason, STARTED)
 
+        assert [m.name for m in roster.report(STARTED).missing] == ["kanon"]
         inside = roster.report(STARTED + WINDOW - 1)
         outside = roster.report(STARTED + WINDOW)
 
         assert inside.missing == (presence.Missing("kanon", reason, int(WINDOW - 1)),)
         assert (inside.partial, outside.partial, outside.missing) == (True, False, ())
 
-    @pytest.mark.parametrize("reason", [presence.BYE, presence.DISCONNECTED, presence.RENAMED])
+    @pytest.mark.parametrize("age, missed", [(GRACE - 1, []), (GRACE, ["kanon"])])
+    def test_a_listener_that_said_goodbye_is_missed_only_after_the_grace(self, age, missed):
+        roster = presence.Roster(
+            started=0.0, warmup_seconds=0, window_seconds=WINDOW, grace_seconds=GRACE,
+        )
+        roster.left("kanon", presence.STOPPED, STARTED)
+
+        assert [m.name for m in roster.report(STARTED + age).missing] == missed
+        assert [m.name for m in roster.report(STARTED + GRACE).missing] == ["kanon"]
+
+    @pytest.mark.parametrize("reason", [presence.DISCONNECTED, presence.RENAMED])
     def test_a_deliberate_departure_is_not_missed_and_clears_an_earlier_drop(self, reason):
         roster = presence.Roster(started=0.0, warmup_seconds=0, window_seconds=WINDOW)
         roster.left("kanon", presence.DROPPED, STARTED)
@@ -300,7 +317,7 @@ class TestPartialListing:
         assert [s["name"] for s in short["sessions"]] == ["milk"]
         assert (again["partial"], again["missing"]) == (False, [])
 
-    async def test_saying_bye_leaves_the_listing_whole(self, buses):
+    async def test_saying_bye_leaves_the_listing_whole_during_the_grace(self, buses):
         srv, port, token = await buses()
         milk, _, _ = await _agent(port, token, "milk")
         kanon, _, _ = await _agent(port, token, "kanon")
@@ -309,8 +326,53 @@ class TestPartialListing:
         listing = await _listing(milk)
         await milk.close()
 
-        assert _agent_row(srv, "kanon")["left_reason"] == "bye"
+        assert _agent_row(srv, "kanon")["left_reason"] == "stopped"
         assert (listing["partial"], listing["missing"]) == (False, [])
+
+    async def test_who_said_bye_and_never_returned_is_missed_once_the_grace_ends(
+        self, buses, monkeypatch,
+    ):
+        monkeypatch.setenv("INTERAGENTS_REARM_GRACE_SECONDS", "0")
+        srv, port, token = await buses()
+        milk, _, _ = await _agent(port, token, "milk")
+        kanon, _, _ = await _agent(port, token, "kanon")
+        await kanon.send(json.dumps({"op": "bye"}))
+        await _gone(srv, "kanon")
+        listing = await _listing(milk)
+        await milk.close()
+
+        assert _missing(listing) == [("kanon", "stopped")]
+
+    @pytest.mark.parametrize("stopped, reason", [(True, "stopped"), (False, "dropped")])
+    async def test_a_listener_says_goodbye_only_when_told_to_stop(
+        self, buses, monkeypatch, stopped, reason,
+    ):
+        monkeypatch.setattr(client_mod.shared, "verify_server_identity", lambda h, p: True)
+        monkeypatch.setattr(client_mod.spawn, "ensure_server_running", lambda *a, **kw: True)
+        monkeypatch.setenv("INTERAGENTS_PPID_OVERRIDE", str(900000 + int(stopped)))
+        srv, port, _ = await buses()
+        client = client_mod.Client(
+            host="127.0.0.1", port=port, name="kanon", label="claude", idle_shutdown_minutes=10,
+        )
+        task = asyncio.create_task(client.run())
+        await _settle(lambda: (_agent_row(srv, "kanon") or {}).get("status") == "online")
+        if stopped:
+            client.stop()  # what SIGTERM and SIGINT call
+        else:
+            client._connect_task.cancel()  # the connection ends, nobody asked to stop
+        await _gone(srv, "kanon")
+        recorded = _agent_row(srv, "kanon")["left_reason"]
+        client.stop()
+        await asyncio.wait_for(task, timeout=3.0)
+
+        assert recorded == reason
+
+    async def test_a_goodbye_that_cannot_be_sent_does_not_stop_the_stop(self):
+        class Closed:
+            async def send(self, _):
+                raise OSError("gone")
+
+        assert await client_mod.Client._say_goodbye(Closed()) is None
 
     async def test_an_agent_disconnected_on_purpose_is_not_missed(self, buses):
         srv, port, token = await buses()
@@ -420,6 +482,23 @@ class TestUnreadMark:
     def low_threshold(self, monkeypatch):
         monkeypatch.setenv("INTERAGENTS_UNREAD_COUNT", "2")
         monkeypatch.setenv("INTERAGENTS_UNREAD_MINUTES", "0")
+
+    async def test_count_zero_turns_the_mark_off_without_even_looking(
+        self, buses, monkeypatch,
+    ):
+        monkeypatch.setenv("INTERAGENTS_UNREAD_COUNT", "0")
+        srv, port, token = await buses()
+        looked = []
+        monkeypatch.setattr(
+            srv._store, "unanswered_for_agent",
+            lambda **kw: looked.append(kw["name"]) or (50, T0),
+        )
+        milk, _, _ = await _agent(port, token, "milk")
+        listing = await _listing(milk)
+        await milk.close()
+
+        assert looked == []
+        assert [s for s in listing["sessions"] if "unanswered" in s] == []
 
     async def test_a_silent_receiver_is_marked_until_it_speaks(self, buses):
         srv, port, token = await buses()

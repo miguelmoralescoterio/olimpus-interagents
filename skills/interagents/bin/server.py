@@ -63,6 +63,8 @@ DEFAULT_LIVENESS_TIMEOUT_SECONDS = 10.0
 # listing is declared partial.
 DEFAULT_LIST_WARMUP_SECONDS = 30.0
 DEFAULT_MISSING_WINDOW_SECONDS = 300.0
+# A listener that said goodbye has this long to be re-armed before it is missed.
+DEFAULT_REARM_GRACE_SECONDS = 120.0
 # A connected agent with this many directs waiting this long, and not one message
 # sent since, is marked: alive, but nobody seems to be reading. 0 turns it off.
 DEFAULT_UNREAD_COUNT = 5
@@ -155,6 +157,9 @@ class Server:
             ),
             window_seconds=self._env_float(
                 "INTERAGENTS_MISSING_WINDOW_SECONDS", default=DEFAULT_MISSING_WINDOW_SECONDS,
+            ),
+            grace_seconds=self._env_float(
+                "INTERAGENTS_REARM_GRACE_SECONDS", default=DEFAULT_REARM_GRACE_SECONDS,
             ),
         )
         # Off by default: purging is a fase-de-produccion concern, not a
@@ -675,7 +680,7 @@ class Server:
             elif op == "disconnect_peer":
                 await self._handle_disconnect_peer(state, payload)
             elif op == "bye":
-                state.left_reason = presence.BYE
+                state.left_reason = presence.STOPPED
                 return
             elif op == "hello":
                 await self._send_error(state.ws, shared.ErrorCode.UNKNOWN_OP, "duplicate hello")

@@ -323,14 +323,17 @@ connection (a re-armed monitor gets a new one every 30 minutes).
 `list.py` exit code: `0` the listing is complete, `3` it may not be everybody
 (`1` it could not be obtained). Warnings go to stderr, the table stays on stdout:
 
-- `PARCIAL: faltan <name> (<reason>, Ns ago)`: that agent dropped, was evicted
-  or was connected to the previous server, and has not come back (5 min).
+- `PARCIAL: faltan <name> (<reason>, Ns ago)`: that agent has not come back.
+  `dropped`, `evicted` and `server_restart` show at once; `stopped` (the listener
+  got SIGTERM and said goodbye, as when a monitor expires) only after 120 s, so a
+  normal re-arm is silent. It stops showing 5 min after leaving.
 - `PARCIAL: el servidor acaba de arrancar`: first 30 s of a server.
 - `SIN LEER: <name> ...`: connected, 5 or more directs waiting 30 min and nothing
   sent since. It does not change the exit code.
 
-**Never read exit 3 as "nobody is working".** Closing a session without
-`disconnect --name` also shows it as missing for 5 minutes.
+**Never read exit 3 as "nobody is working".** During those 120 s an agent that
+stopped is not listed and not reported either. A session closed on purpose
+without `disconnect --name` shows as missing from minute 2 to 5.
 
 The server pings every agent each 30 s; one that does not answer in 10 s is
 dropped. That proves a dead socket, not an attentive agent: a live process that
@@ -338,7 +341,9 @@ nobody reads stays listed and only gets the `SIN LEER` mark.
 
 Server settings (environment): `INTERAGENTS_LIVENESS_SWEEP_SECONDS` (30, 0 off),
 `INTERAGENTS_LIVENESS_TIMEOUT_SECONDS` (10), `INTERAGENTS_LIST_WARMUP_SECONDS`
-(30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300), `INTERAGENTS_UNREAD_COUNT`
+(30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300),
+`INTERAGENTS_REARM_GRACE_SECONDS` (120; keep it below the window or `stopped` is
+never reported), `INTERAGENTS_UNREAD_COUNT`
 (5, 0 off), `INTERAGENTS_UNREAD_MINUTES` (30).
 
 ## list / send / broadcast — bash CLIs
