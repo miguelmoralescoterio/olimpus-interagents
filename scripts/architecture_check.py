@@ -29,7 +29,10 @@ LAYERS = {
     "ports": 0,
     "shared": 0,
     "discover": 1,
+    "launchd": 0,
     "retention": 1,
+    "snapshots": 1,
+    "vigil": 1,
     "spawn": 1,
     "storage": 1,
     "bootstrap": 2,
@@ -42,16 +45,18 @@ LAYERS = {
     "drain": 3,
     "mcp_stdio": 3,
     "state": 3,
+    "watchdog": 3,
     "loop": 4,
 }
 ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
 RESTRICTED_LIBRARIES = {
-    "sqlite3": frozenset({"storage"}),
-    "websockets": frozenset({"client", "disconnect", "list", "send", "server"}),
+    "sqlite3": frozenset({"snapshots", "storage"}),
+    "websockets": frozenset({"client", "disconnect", "list", "send", "server", "watchdog"}),
 }
 # Adapters are reached only through the composition root. The server, the CLIs
 # and the ports get a `MessageStore` from `bootstrap`; none imports an adapter.
 RESTRICTED_MODULES = {
+    "snapshots": frozenset({"bootstrap"}),
     "storage": frozenset({"bootstrap"}),
 }
 LINKED_PATHS = ("bin", "requirements.txt")

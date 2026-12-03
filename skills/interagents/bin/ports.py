@@ -21,6 +21,24 @@ class RetentionConfigError(ValueError):
     """A retention setting cannot be understood; nothing may be deleted."""
 
 
+class SnapshotError(RuntimeError):
+    """No snapshot of the store was written."""
+
+
+class SnapshotStore(Protocol):
+    """Point-in-time copies of the store. Only a verified one counts as good."""
+
+    def take(self, stamp: str) -> str: ...
+
+    def names(self) -> list[str]: ...
+
+    def is_verified(self, name: str) -> bool: ...
+
+    def verify(self, name: str) -> bool: ...
+
+    def remove(self, name: str) -> None: ...
+
+
 @dataclass(frozen=True)
 class RetentionSettings:
     days: int

@@ -31,7 +31,9 @@ LEAKY_VARS = (
     "CLAUDE_PLUGIN_OPTION_IDLE_SHUTDOWN_MINUTES",
     "CLAUDE_PLUGIN_ROOT",
 )
-LISTENER_SCRIPTS = ("client.py", "server.py", "bin.client", "bin.server")
+LISTENER_SCRIPTS = (
+    "client.py", "server.py", "watchdog.py", "bin.client", "bin.server", "bin.watchdog",
+)
 LIVE_PORT_RE = re.compile(rf"(?<!\d){LIVE_PORT}(?!\d)")
 
 

@@ -5,7 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- A client no longer spawns a server when a loaded launchd job serves that host
+  and port: it waits for it (OLIMPUSSW-1586, PR6b).
+
 ### Added
+- Server watchdog and database snapshots (OLIMPUSSW-1586, PR6b).
+  - `bin/watchdog.py`: one pass per launchd interval (120 s). Records
+    `server_down`/`server_up`/`server_restarted`, clones the database, verifies
+    the newest clone every 30 min and reports `verified_backup_stale` after 90.
+  - Versioned launchd jobs for the server and the watchdog in
+    `docs/supervisors/`. Snapshots share the database's disk.
 - Disconnect another agent: `disconnect --name <agent>` (OLIMPUSSW-1586, PR9c).
   - New `disconnect_peer` op, exact name only. The target gets a `disconnected`
     notice before the close (code 4002); a listener that negotiated the

@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from bin import shared
+from bin import launchd, shared
 
 _SERVER_PATH = Path(__file__).parent / "server.py"
 
@@ -41,6 +41,8 @@ def ensure_server_running(
 ) -> bool:
     """Ensure a server is listening on (host, port). Race-safe via bind() election.
 
+    Never spawns when a launchd job serves this endpoint: it waits for it.
+
     Returns True if a server is up after this call (either preexisting, or freshly
     spawned by us, or freshly spawned by a peer that won the bind race).
     """
@@ -49,6 +51,11 @@ def ensure_server_running(
     if is_server_up(host, port):
         log.info("ensure: already up")
         return True
+
+    if launchd.manages(host, port, shared.DEFAULT_PORT):
+        # launchd restarts it; a second origin would only fight for the port.
+        log.info("ensure: launchd owns the server; waiting instead of spawning")
+        return wait_for_server(host, port, timeout=2.0)
 
     log.info("ensure: not up, attempting bind")
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
