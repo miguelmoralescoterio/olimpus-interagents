@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Regression test: reconnecting under the same name copies no deliveries
+  (OLIMPUSSW-1648). The copy that filled the table was removed earlier; this
+  fails if it comes back. No collector was added.
 - Tests: the two-client exchange no longer hangs the suite (OLIMPUSSW-1638). It
   sent before the recipient was connected, then blocked in a `readline()` whose
   timeout was never checked. Reads of a listener now have an enforced deadline.
