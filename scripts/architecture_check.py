@@ -47,7 +47,7 @@ LAYERS = {
 ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
 RESTRICTED_LIBRARIES = {
     "sqlite3": frozenset({"storage"}),
-    "websockets": frozenset({"client", "list", "send", "server"}),
+    "websockets": frozenset({"client", "disconnect", "list", "send", "server"}),
 }
 # Adapters are reached only through the composition root. The server, the CLIs
 # and the ports get a `MessageStore` from `bootstrap`; none imports an adapter.

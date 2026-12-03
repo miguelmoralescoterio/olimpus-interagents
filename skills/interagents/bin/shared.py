@@ -46,9 +46,12 @@ CAP_ACCEPTED = "accepted"
 # A listener that sends `ack` once it has printed a message to its stdout. The
 # ack means "this process received it", never "the model processed it".
 CAP_ACK = "ack"
-SERVER_CAPABILITIES = (CAP_ACCEPTED, CAP_ACK)
+# A listener offering it stops, instead of reconnecting, when another session
+# disconnects it.
+CAP_DISCONNECT = "disconnect"
+SERVER_CAPABILITIES = (CAP_ACCEPTED, CAP_ACK, CAP_DISCONNECT)
 SENDER_CAPABILITIES = (CAP_ACCEPTED,)
-LISTENER_CAPABILITIES = (CAP_ACK,)
+LISTENER_CAPABILITIES = (CAP_ACK, CAP_DISCONNECT)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

@@ -110,7 +110,9 @@ def main() -> int:
     connect.add_argument("--daemon", action="store_true",
                          help="start listener in the background and exit")
 
-    sub.add_parser("disconnect", help="stop this session listener")
+    leave = sub.add_parser("disconnect", allow_abbrev=False,
+                           help="stop this session listener, or another agent with --name")
+    leave.add_argument("--name", help="agent to disconnect from the bus")
     sub.add_parser("list", help="list connected agent sessions")
     sub.add_parser("status", help="show this session listener state")
     drain = sub.add_parser("drain", help="print pending messages from the log cursor")
@@ -181,7 +183,8 @@ def main() -> int:
             return _start_daemon(argv)
         return _exec_script("client.py", argv)
     if args.cmd == "disconnect":
-        return _exec_script("disconnect.py", [])
+        argv = [] if args.name is None else [f"--name={args.name}"]
+        return _exec_script("disconnect.py", argv)
     if args.cmd == "list":
         return _exec_script("list.py", [])
     if args.cmd == "status":

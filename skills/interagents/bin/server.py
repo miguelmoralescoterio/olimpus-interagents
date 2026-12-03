@@ -55,6 +55,8 @@ DEFAULT_PULSE_TTL_SECONDS = 3600
 # long to answer a ping; 0 turns the check off (the old behaviour).
 DEFAULT_ZOMBIE_PROBE_SECONDS = 3.0
 DEFAULT_EXPIRY_SWEEP_SECONDS = 300
+# How long a peer being disconnected has to take the notice before it is closed.
+DISCONNECT_NOTICE_TIMEOUT_S = 2.0
 
 
 @dataclass
@@ -535,6 +537,8 @@ class Server:
                 await self._handle_rename(state, payload)
             elif op == "ack":
                 await self._handle_ack(state, payload)
+            elif op == "disconnect_peer":
+                await self._handle_disconnect_peer(state, payload)
             elif op == "bye":
                 return
             elif op == "hello":
@@ -612,6 +616,76 @@ class Server:
             )
         except Exception as e:
             log.warning("sqlite ack persistence failed: %s", e)
+
+    async def _handle_disconnect_peer(self, state: ClientState, payload) -> None:
+        """Drop the agent with exactly this name, on behalf of a connected session.
+
+        No prefix matching: this closes somebody else's connection. The process
+        behind it is not touched.
+        """
+        name = payload.get("name")
+        if not isinstance(name, str) or not shared.validate_name(name):
+            await self._send_error(state.ws, shared.ErrorCode.INVALID_NAME, "invalid name")
+            return
+        target, reject = await self._take_agent(state, name)
+        if reject is not None:
+            await self._send_error(state.ws, *reject)
+            return
+        by = state.name or self._from_id_for(state)[:8]
+        recorded = self._record_disconnect(target, by)
+        log.info("%r disconnected %r (session %s)", by, name, target.session_id)
+        await self._broadcast_event(
+            {"op": "peer_left", "session_id": target.session_id}, exclude=target.session_id,
+        )
+        await self._notify_disconnected(target, by)
+        try:
+            await state.ws.send(json.dumps({
+                "op": "disconnected_ok", "name": name, "by": by, "recorded": recorded,
+                "will_reconnect": shared.CAP_DISCONNECT not in target.capabilities,
+            }))
+        finally:
+            await target.ws.close(code=4002, reason="disconnected by request")
+
+    async def _take_agent(
+        self, state: ClientState, name: str,
+    ) -> tuple[Optional[ClientState], Optional[tuple[str, str]]]:
+        """Remove the named agent from the registry: (agent, None) or (None, error)."""
+        async with self._registry_lock:
+            if not self._listener_alive_locked(state):
+                return None, (shared.ErrorCode.UNAUTHORIZED, "listener no longer connected")
+            target = next(
+                (c for c in self._registry.values()
+                 if c.role == shared.Role.AGENT and c.name == name), None,
+            )
+            if target is None:
+                return None, (shared.ErrorCode.UNKNOWN_PEER,
+                              f"no connected agent named {name!r}")
+            self._registry.pop(target.session_id, None)
+            self._last_activity = time.monotonic()
+            return target, None
+
+    def _record_disconnect(self, target: ClientState, by: str) -> bool:
+        if self._store is None:
+            return False
+        try:
+            return self._store.mark_session_disconnected(
+                session_id=target.session_id,
+                disconnected_at=datetime.now(tz=timezone.utc).isoformat(),
+                disconnected_by=by,
+            )
+        except Exception as e:
+            log.warning("sqlite disconnect persistence failed: %s", e)
+            return False
+
+    async def _notify_disconnected(self, target: ClientState, by: str) -> None:
+        """Best effort: a peer that cannot take the notice is closed anyway."""
+        try:
+            await asyncio.wait_for(
+                target.ws.send(json.dumps({"op": "disconnected", "by": by})),
+                timeout=DISCONNECT_NOTICE_TIMEOUT_S,
+            )
+        except (asyncio.TimeoutError, websockets.ConnectionClosed) as e:
+            log.warning("disconnect notice to %r not sent: %s", target.name, type(e).__name__)
 
     async def _handle_list(self, state: ClientState) -> None:
         # Same liveness invariant as send/broadcast/rename: a control whose
