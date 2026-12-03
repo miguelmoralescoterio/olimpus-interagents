@@ -539,8 +539,9 @@ class _FakeHeartbeatServer:
     pong-staleness watchdog exists to catch.
     """
 
-    def __init__(self, respond_to_ping: bool = True):
+    def __init__(self, respond_to_ping: bool = True, welcome_delay_s: float = 0.0):
         self.respond_to_ping = respond_to_ping
+        self.welcome_delay_s = welcome_delay_s
         self.connections: list = []
         self._server = None
 
@@ -550,6 +551,7 @@ class _FakeHeartbeatServer:
             payload = json.loads(raw)
             op = payload.get("op")
             if op == "hello":
+                await asyncio.sleep(self.welcome_delay_s)
                 await ws.send(json.dumps({"op": "welcome"}))
             elif op == "ping" and self.respond_to_ping:
                 await ws.send(json.dumps({"op": "pong"}))
@@ -605,7 +607,11 @@ class TestHeartbeatWatchdog:
         # keeps recovering rather than reconnecting once and going quiet.
         assert sum("no pong in" in line for line in printed) >= 2, printed
 
-    def test_reconnects_and_logs_after_connection_drop(self, tmp_data_dir, free_port, monkeypatch):
+    # The late welcome forces what load only does now and then: the server
+    # holds the connection while the client does not know it is connected yet.
+    @pytest.mark.parametrize("welcome_delay_s", [0.0, 0.3])
+    def test_reconnects_and_logs_after_connection_drop(
+            self, tmp_data_dir, free_port, monkeypatch, welcome_delay_s):
         """A clean peer-initiated close (real network drop, server restart)
         must also flow through the same backoff+log path — not just the
         watchdog-forced case — and must stay silent on the initial connect."""
@@ -615,7 +621,7 @@ class TestHeartbeatWatchdog:
         monkeypatch.setattr(client_mod, "_print_line", printed.append)
 
         async def _drive():
-            server = _FakeHeartbeatServer(respond_to_ping=True)
+            server = _FakeHeartbeatServer(welcome_delay_s=welcome_delay_s)
             await server.start("127.0.0.1", free_port)
             try:
                 client = client_mod.Client(
@@ -624,15 +630,17 @@ class TestHeartbeatWatchdog:
                     idle_shutdown_minutes=1,
                 )
                 run_task = asyncio.ensure_future(client.run())
-                deadline = time.time() + 2.0
-                while time.time() < deadline and not server.connections:
+                # Closing before the welcome would count as the initial
+                # connect, which is silent by design.
+                deadline = time.time() + 30.0
+                while time.time() < deadline and not client.ever_connected:
                     await asyncio.sleep(0.05)
-                assert server.connections, "client never connected"
+                assert client.ever_connected, "client never connected"
                 assert not printed, f"unexpected notifications before any disconnect: {printed}"
 
                 await server.connections[0].close()
 
-                deadline = time.time() + 2.0
+                deadline = time.time() + 30.0
                 while time.time() < deadline and not any("reconnected" in l for l in printed):
                     await asyncio.sleep(0.05)
                 client.stop()
