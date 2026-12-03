@@ -123,18 +123,15 @@ class TestRecordingFailures:
         events_log.record("server_started")
         events_log.record("server_stopped")
 
-        lost = bootstrap.open_failure_trace().read()
         trace = bootstrap.open_failure_trace().path
-        assert (lost.count, lost.last_error) == (2, "OperationalError")
+        assert _losses() == (2, "OperationalError")
         assert SECRET not in trace.read_text() + caplog.text
         assert "event server_stopped not recorded: OperationalError" in caplog.text
 
     def test_a_missing_store_counts_as_a_loss(self, tmp_data_dir):
         bootstrap.open_event_recorder(None).record("server_started")
 
-        lost = bootstrap.open_failure_trace().read()
-
-        assert (lost.count, lost.last_error) == (1, "StoreUnavailable")
+        assert _losses() == (1, "StoreUnavailable")
 
     def test_persistence_turned_off_on_purpose_is_not_a_loss(self, tmp_data_dir, monkeypatch):
         monkeypatch.setenv(storage.SQLITE_ENABLED_ENV, "0")
@@ -146,9 +143,7 @@ class TestRecordingFailures:
     def test_a_badly_formed_event_is_counted_not_stored(self, store):
         bootstrap.open_event_recorder(store).record("made_up")
 
-        lost = bootstrap.open_failure_trace().read()
-
-        assert (lost.count, lost.last_error, _rows(store.connection)) == (1, "InvalidEvent", [])
+        assert (_losses(), _rows(store.connection)) == ((1, "InvalidEvent"), [])
 
     @pytest.mark.parametrize("content", [b"not json", b"[1]", b'{"count": 1}', b"\xff\xfe"])
     def test_an_unreadable_trace_is_an_unknown_loss_and_stays_unknown(self, tmp_path, content):
@@ -158,7 +153,7 @@ class TestRecordingFailures:
 
         trace.note(error="OperationalError", at=AT[1])
 
-        assert before.count is None
+        assert before is not None and before.count is None
         assert trace.read() == LostEvents(count=None, last_at=AT[1], last_error="OperationalError")
 
     def test_a_trace_that_cannot_be_opened_is_reported(self, tmp_path):
@@ -183,13 +178,17 @@ class TestRecordingFailures:
     ])
     def test_lifecycle_changes_become_events(self, store, kind, expected):
         events_log = bootstrap.open_event_recorder(store)
-        (observer,) = bootstrap.lifecycle_observers(events_log)
-
-        observer.on_lifecycle(LifecycleEvent(kind, "luffy", SID, AT[0]))
+        for observer in bootstrap.lifecycle_observers(events_log):
+            observer.on_lifecycle(LifecycleEvent(kind, "luffy", SID, AT[0]))
 
         assert [(r["kind"], r["agent"], r["session_id"]) for r in _rows(store.connection)] == [
             (expected, "luffy", SID),
         ]
+
+
+def _losses():
+    lost = bootstrap.open_failure_trace().read()
+    return lost and (lost.count, lost.last_error)
 
 
 def _seed(count):
