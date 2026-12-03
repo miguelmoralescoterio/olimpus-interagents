@@ -223,6 +223,9 @@ event holds ids, names, counts and codes, **never message text**.
 - With SQLite persistence turned off nothing is recorded, and the command says so.
 
 Events older than `events_retention_days` (180) are removed by the server.
+Every purge leaves `purge_deleted` rows (per table, with `cutoff=`) and closes
+with `history_purge`, `event_purge` or `manual_purge`; only `ok 0` is a measured
+zero.
 
 ## Inspecting state
 

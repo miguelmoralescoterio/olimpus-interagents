@@ -389,6 +389,11 @@ def ensure_events(conn: sqlite3.Connection) -> None:
         create index if not exists idx_events_at on events(at);
         """
     )
+    columns = {row[1] for row in conn.execute("pragma table_info(events)")}
+    for column in ("detail", "cutoff"):
+        # Additive: an older build names its columns and keeps writing.
+        if column not in columns:
+            conn.execute(f"alter table events add column {column} text not null default ''")
 
 
 def ensure_decisions(conn: sqlite3.Connection) -> None:
@@ -467,24 +472,43 @@ class SqliteDecisions:
 
 
 def record_event(conn: sqlite3.Connection, event: EventRecord) -> None:
+    with conn:
+        _insert_event(conn, event)
+
+
+def _insert_event(conn: sqlite3.Connection, event: EventRecord) -> None:
+    """In the caller's transaction."""
     eventschema.validate(
         kind=event.kind, agent=event.agent, session_id=event.session_id,
         message_id=event.message_id, count=event.count, code=event.code,
+        detail=event.detail, cutoff=event.cutoff,
     )
-    with conn:
-        conn.execute(
-            "insert into events (at, kind, agent, session_id, message_id, count, code) "
-            "values (?, ?, ?, ?, ?, ?, ?)",
-            (event.at, event.kind, event.agent, event.session_id, event.message_id,
-             event.count, event.code),
-        )
+    conn.execute(
+        "insert into events (at, kind, agent, session_id, message_id, count, code, "
+        "detail, cutoff) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (event.at, event.kind, event.agent, event.session_id, event.message_id,
+         event.count, event.code, event.detail, event.cutoff),
+    )
+
+
+def _note_deleted(
+    conn: sqlite3.Connection, counts: Counter, tables: tuple[str, ...], cutoff: str,
+) -> None:
+    """The row that accounts for a deletion, inside the same transaction: if it
+    cannot be written, nothing is deleted."""
+    total = sum(counts.values())
+    if total:
+        _insert_event(conn, EventRecord(
+            kind="purge_deleted", at=_utcnow().isoformat(), count=total,
+            detail=eventschema.table_counts(tables, counts), cutoff=cutoff,
+        ))
 
 
 def recent_events(conn: sqlite3.Connection, *, limit: int) -> list[EventRecord]:
     """The latest `limit` events, newest first, walking the primary key."""
     return [
         EventRecord(**dict(row)) for row in conn.execute(
-            "select kind, at, agent, session_id, message_id, count, code "
+            "select kind, at, agent, session_id, message_id, count, code, detail, cutoff "
             "from events order by id desc limit ?",
             (max(0, limit),),
         )
@@ -531,10 +555,13 @@ def purge_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> Purg
         raise RetentionConfigError(f"purge batch limit must be at least {MIN_PURGE_BATCH}")
     started = time.monotonic()
     cutoff = (_utcnow() - timedelta(days=days)).isoformat()
+    counts: Counter = Counter()
     conn.execute("begin immediate")
     with conn:
-        deleted, gone = _purge_messages(conn, cutoff, limit)
-        deleted += _purge_sessions(conn, cutoff, limit - deleted)
+        deleted, gone = _purge_messages(conn, cutoff, limit, counts)
+        counts["sessions"] = _purge_sessions(conn, cutoff, limit - deleted)
+        deleted += counts["sessions"]
+        _note_deleted(conn, counts, eventschema.HISTORY_TABLES, cutoff)
     remaining = _count_purgeable(conn, cutoff, limit)
     return PurgeReport(
         deleted=deleted,
@@ -544,10 +571,14 @@ def purge_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> Purg
         took_ms=int((time.monotonic() - started) * 1000),
         older_than_days=days,
         remaining_capped=remaining >= limit,
+        tables=tuple((table, counts[table]) for table in eventschema.HISTORY_TABLES),
+        cutoff=cutoff,
     )
 
 
-def _purge_messages(conn: sqlite3.Connection, cutoff: str, limit: int) -> tuple[int, Counter]:
+def _purge_messages(
+    conn: sqlite3.Connection, cutoff: str, limit: int, counts: Counter,
+) -> tuple[int, Counter]:
     """(rows deleted, how many messages left at each reach)."""
     # Every message costs at least one row, so a batch never needs more than
     # `limit` of them: without this bound each sweep would load the whole backlog.
@@ -557,7 +588,7 @@ def _purge_messages(conn: sqlite3.Connection, cutoff: str, limit: int) -> tuple[
     ).fetchall()
     deleted, gone = 0, Counter()
     for row in old:
-        rows, finished, reach = _purge_message(conn, row["id"], limit - deleted)
+        rows, finished, reach = _purge_message(conn, row["id"], limit - deleted, counts)
         deleted += rows
         if not finished:
             break
@@ -566,7 +597,7 @@ def _purge_messages(conn: sqlite3.Connection, cutoff: str, limit: int) -> tuple[
 
 
 def _purge_message(
-    conn: sqlite3.Connection, message_id: str, budget: int,
+    conn: sqlite3.Connection, message_id: str, budget: int, counts: Counter,
 ) -> tuple[int, bool, int]:
     """Delete one message within `budget`: (rows deleted, message gone, reach).
 
@@ -586,22 +617,27 @@ def _purge_message(
     ).fetchone()
     reach = max(delivery_reach, DELIVERED if noted else UNDELIVERED)
     if deliveries + inbox + 1 <= budget:
-        return _delete_message(conn, message_id), True, reach
+        return _delete_message(conn, message_id, counts), True, reach
     witness_is_delivery = deliveries > 0 and delivery_reach == reach
     spare = deliveries - witness_is_delivery
     rows = _delete_deliveries(conn, message_id, min(budget, spare))
+    counts["message_deliveries"] += rows
     if witness_is_delivery and rows == spare and inbox <= budget - rows:
-        rows += conn.execute("delete from inbox where message_id = ?", (message_id,)).rowcount
+        noted = conn.execute("delete from inbox where message_id = ?", (message_id,)).rowcount
+        counts["inbox"] += noted
+        rows += noted
     return rows, False, reach
 
 
-def _delete_message(conn: sqlite3.Connection, message_id: str) -> int:
-    return sum(
-        conn.execute(f"delete from {table} where {column} = ?", (message_id,)).rowcount
-        for table, column in (
-            ("message_deliveries", "message_id"), ("inbox", "message_id"), ("messages", "id"),
-        )
-    )
+def _delete_message(conn: sqlite3.Connection, message_id: str, counts: Counter) -> int:
+    total = 0
+    for table, column in (
+        ("message_deliveries", "message_id"), ("inbox", "message_id"), ("messages", "id"),
+    ):
+        rows = conn.execute(f"delete from {table} where {column} = ?", (message_id,)).rowcount
+        counts[table] += rows
+        total += rows
+    return total
 
 
 def _delete_deliveries(conn: sqlite3.Connection, message_id: str, count: int) -> int:
@@ -643,10 +679,12 @@ def purge_events_older_than(conn: sqlite3.Connection, *, days: int, limit: int) 
         raise RetentionConfigError("purge batch limit must be at least 1")
     cutoff = (_utcnow() - timedelta(days=days)).isoformat()
     with conn:
-        return conn.execute(
+        deleted = conn.execute(
             "delete from events where id in (select id from events where at < ? limit ?)",
             (cutoff, limit),
         ).rowcount
+        _note_deleted(conn, Counter(events=deleted), ("events",), cutoff)
+    return deleted
 
 
 # One row per eligible item, so each count can stop early. `cross join` keeps the
@@ -695,11 +733,14 @@ def purge_pending_deliveries(
     """Delete at most `limit` never-received deliveries of messages created in
     [since, before). Messages and inbox rows stay. Only ever run by hand."""
     with conn:
-        return conn.execute(
+        deleted = conn.execute(
             f"""delete from message_deliveries where rowid in (
                   select d.rowid {_PENDING_BETWEEN} limit ?)""",
             (since, before, limit),
         ).rowcount
+        _note_deleted(
+            conn, Counter(message_deliveries=deleted), ("message_deliveries",), before)
+    return deleted
 
 
 def size_bytes(conn: sqlite3.Connection) -> int:

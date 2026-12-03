@@ -82,7 +82,8 @@ def _event(store, at):
 
 
 def _events(store):
-    return _column(store, "select at from events order by at")
+    # The trail a purge leaves of itself is covered in test_purge_audit.
+    return _column(store, "select at from events where kind != 'purge_deleted' order by at")
 
 
 def _total(store):

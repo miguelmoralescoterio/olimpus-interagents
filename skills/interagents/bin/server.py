@@ -38,8 +38,9 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, identity, policy, presence, retention, shared
+from bin import bootstrap, eventschema, identity, policy, presence, retention, shared
 from bin.ports import (
+    PurgeReport,
     LifecycleEvent, LifecycleObserver, MessageStore, RetentionConfigError, StoreConfigError,
 )
 
@@ -367,17 +368,37 @@ class Server:
 
     async def _purge_once(self) -> None:
         parts = []
+        outcome = eventschema.PURGE_OK
         try:
             for part in retention.sweep_slices(self._store):
                 parts.append(part)
                 await asyncio.sleep(PURGE_SLICE_PAUSE_SECONDS)
         except RetentionConfigError as e:
+            outcome = eventschema.PURGE_SKIPPED
             log.warning("purge skipped: %s", e)
+        except asyncio.CancelledError:
+            self._record_history_purge(parts, eventschema.PURGE_INTERRUPTED)
+            raise
         except Exception as e:
+            outcome = eventschema.PURGE_FAILED
             log.warning("purge failed, will retry: %s", type(e).__name__)
+        self._record_history_purge(parts, outcome)
         # Slices already committed are reported even if a later one failed.
         if parts:
             self._log_purge(retention.merge(parts))
+
+    def _record_history_purge(self, parts: list, outcome: str) -> None:
+        """One row per cycle. Its counts are what was confirmed before it ended."""
+        report = retention.merge(parts) if parts else PurgeReport()
+        # No boundary came back from a sweep that finished: retention is off.
+        if outcome == eventschema.PURGE_OK and not report.cutoff:
+            outcome = eventschema.PURGE_DISABLED
+        counts = dict(report.tables)
+        self._record(
+            "history_purge", code=outcome, count=report.deleted, cutoff=report.cutoff,
+            detail=eventschema.table_counts(eventschema.HISTORY_TABLES, counts)
+            if report.cutoff else "",
+        )
 
     @staticmethod
     def _log_purge(report) -> None:
@@ -392,13 +413,21 @@ class Server:
 
     def _purge_events_once(self) -> None:
         try:
+            cutoff = retention.events_cutoff(self._store)
             deleted = retention.sweep_events(self._store)
         except RetentionConfigError as e:
             log.warning("event purge skipped: %s", e)
+            self._record("event_purge", code=eventschema.PURGE_SKIPPED)
             return
         except Exception as e:
             log.warning("event purge failed, will retry: %s", type(e).__name__)
+            self._record("event_purge", code=eventschema.PURGE_FAILED)
             return
+        self._record(
+            "event_purge", count=deleted, cutoff=cutoff,
+            code=eventschema.PURGE_OK if cutoff else eventschema.PURGE_DISABLED,
+            detail=f"events={deleted}" if cutoff else "",
+        )
         if deleted:
             log.info("purge: deleted_events=%d", deleted)
 

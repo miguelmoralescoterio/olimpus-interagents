@@ -27,7 +27,7 @@ if (__name__ == "__main__" and not os.environ.get("INTERAGENTS_NO_REEXEC")
         and _RUNTIME.exists() and Path(sys.prefix) != _RUNTIME.parent.parent):
     os.execv(str(_RUNTIME), [str(_RUNTIME), *sys.argv])  # pragma: no cover
 
-from bin import bootstrap, compaction, retention, shared
+from bin import bootstrap, compaction, eventschema, retention, shared
 from bin.ports import MessageStore, SnapshotError
 
 # Deliveries younger than this may still be waiting for their reader.
@@ -104,10 +104,16 @@ def _purge_pending(store: MessageStore, args: argparse.Namespace) -> int:
         print(f"dry run: {count} never-received deliveries of messages in "
               f"[{since}, {before}). Add --yes to delete them.")
         return 0
+    events = bootstrap.open_event_recorder(store)
     try:
         total = _delete_pending(store, since, before)
     except Exception as e:
+        # Batches already committed are in their own `purge_deleted` rows.
+        events.record("manual_purge", code=eventschema.PURGE_FAILED, cutoff=before)
         return _fail(f"purge-pending stopped: {type(e).__name__}")
+    events.record(
+        "manual_purge", code=eventschema.PURGE_OK, count=total, cutoff=before,
+        detail=f"message_deliveries={total}")
     print(f"purge-pending: deleted={total} in [{since}, {before})")
     return 0
 

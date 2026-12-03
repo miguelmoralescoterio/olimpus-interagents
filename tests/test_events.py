@@ -20,8 +20,13 @@ from tests.test_agent_identity import buses  # noqa: F401  (fixture)
 SECRET = "ghp_ThisBodyMustNeverReachTheEventLog"
 AT = [f"2026-12-01T10:0{i}:00+00:00" for i in range(10)]
 SID = "11111111-2222-3333-4444-555555555555"
-COLUMNS = ["id", "at", "kind", "agent", "session_id", "message_id", "count", "code"]
-FIELDS = {"agent": "luffy", "session_id": SID, "message_id": "ab12cd34", "count": 2}
+COLUMNS = [
+    "id", "at", "kind", "agent", "session_id", "message_id", "count", "code", "detail", "cutoff",
+]
+FIELDS = {
+    "agent": "luffy", "session_id": SID, "message_id": "ab12cd34", "count": 2,
+    "detail": "messages=2,inbox=0", "cutoff": "2026-10-01T00:00:00+00:00",
+}
 
 
 @pytest.fixture
@@ -72,6 +77,12 @@ class TestWhatAnEventMaySay:
          "code is not one of the codes"),
         ("server_started", {"count": -1}, "count must be"),
         ("server_started", {"count": SECRET}, "count must be"),
+        ("purge_deleted", {"cutoff": "2026-10-01"}, "purge_deleted needs detail"),
+        ("purge_deleted", {"detail": "inbox=1"}, "purge_deleted needs cutoff"),
+        ("history_purge", {}, "history_purge needs code"),
+        ("history_purge", {"code": "ok", "detail": SECRET}, "detail is not an identifier"),
+        ("history_purge", {"code": "ok", "detail": "secrets=1"}, "detail is not an identifier"),
+        ("history_purge", {"code": "ok", "cutoff": SECRET}, "cutoff is not an identifier"),
     ])
     def test_a_badly_formed_event_is_refused_without_echoing_it(
         self, store, kind, fields, complaint,

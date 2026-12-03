@@ -401,6 +401,18 @@ event holds ids, names, counts and codes, **never message text**.
 
 Events older than `events_retention_days` (180) are removed by the server.
 
+### The purge trail
+
+- `purge_deleted`: what one transaction removed (`messages=1,inbox=0,…`) and the
+  age boundary (`cutoff=`). Written in that same transaction: if it cannot be
+  written, nothing is deleted.
+- `history_purge`, `event_purge`, `manual_purge`: how a cycle ended. `ok` with
+  `0` is a measured zero. `failed`, `skipped` (bad setting), `disabled` and
+  `interrupted` are not: their counts are only what was confirmed before.
+- `purge_deleted` is the account of what left; trust it over a cycle's total.
+- No `*_purge` row at all means the purge did not run or could not write; check
+  the `INCOMPLETO` warning. These rows age out with the other events.
+
 ## rename — disconnect + reconnect
 
 Rename = disconnect + reconnect.
