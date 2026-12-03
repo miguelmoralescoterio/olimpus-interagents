@@ -238,6 +238,9 @@ class Client:
         # initial connect or on pre-first-connect startup racing.
         self._ever_connected = False
         self._attempt = 0
+        # Why the bus cannot be reached, as last printed: said once, not on
+        # every retry.
+        self._trouble = ""
         self._shown_ids: OrderedDict[str, None] = OrderedDict()
 
     @property
@@ -279,21 +282,25 @@ class Client:
                         f"[interagents] reconnecting (attempt {self._attempt}, "
                         f"backoff {backoff:.2f}s)..."
                     )
-                spawn.ensure_server_running(self.port, self.host, self.idle_shutdown_minutes)
-                self._connect_task = asyncio.create_task(self._connect_and_serve())
                 try:
+                    spawn.ensure_server_running(
+                        self.port, self.host, self.idle_shutdown_minutes)
+                    self._connect_task = asyncio.create_task(self._connect_and_serve())
                     await self._connect_task
                     backoff = shared.RECONNECT_BACKOFF_MIN_S  # successful disconnect; reset
                 except asyncio.CancelledError:
                     # stop() cancels the active connect task to break out of
                     # blocking recv loops on SIGTERM/SIGINT.
                     pass
-                except (ConnectionRefusedError, OSError) as e:
+                except (ConnectionRefusedError, OSError, asyncio.TimeoutError) as e:
                     if self.verbose:
                         log.info("connect failed: %s", e)
                 except websockets.InvalidHandshake as e:
-                    _print_line(f"[interagents] connected to a non-interagents service on port {self.port}: {e}")
-                    return 1
+                    # The identity was verified first, so a server on its way
+                    # out cuts a handshake like this. Giving up would be final.
+                    self._say_trouble(
+                        f"handshake with the bus on port {self.port} failed "
+                        f"({type(e).__name__}); retrying")
                 except websockets.ConnectionClosed:
                     pass
                 finally:
@@ -321,13 +328,7 @@ class Client:
         # Defense-in-depth against port squatting: refuse to send the bearer
         # token to a process that doesn't claim to be our server.
         if not shared.verify_server_identity(self.host, self.port):
-            _print_line(
-                "[interagents] server identity check failed "
-                f"(port {self.port} is held by something that isn't bin/server.py); "
-                "refusing to connect"
-            )
-            self._stop.set()
-            return
+            self._refuse_unverified()
         token = shared.ensure_token(shared.token_path())
         container = shared.detect_container_process(os.getpid())
         async with websockets.connect(
@@ -390,6 +391,7 @@ class Client:
                 _print_line("[interagents] reconnected")
             self._ever_connected = True
             self._attempt = 0
+            self._trouble = ""
             self._last_pong_at = time.monotonic()
 
             _write_session_state(self.ppid, {
@@ -437,6 +439,23 @@ class Client:
                 raise
             finally:
                 ping_task.cancel()
+
+    def _refuse_unverified(self) -> None:
+        """No token goes to an unproven listener. Raising keeps the retry loop
+        backing off: the server may simply not be back yet."""
+        if spawn.is_server_up(self.host, self.port):
+            self._say_trouble(
+                f"server identity check failed: port {self.port} is held by something "
+                "that does not prove it is bin/server.py; not sending the token; retrying")
+        else:
+            self._say_trouble(
+                f"bus server not reachable: nobody is listening on port {self.port}; retrying")
+        raise ConnectionRefusedError("server identity not verified")
+
+    def _say_trouble(self, text: str) -> None:
+        if text != self._trouble:
+            self._trouble = text
+            _print_line(f"[interagents] {text}")
 
     @staticmethod
     async def _say_goodbye(ws) -> None:

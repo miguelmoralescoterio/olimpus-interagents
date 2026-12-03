@@ -13,6 +13,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- A listener survives a restart of the bus however long it takes
+  (OLIMPUSSW-1634). Nobody listening, a listener it cannot verify and a cut
+  handshake are retried with backoff instead of ending the monitor. The token
+  still goes only to a verified server. Each reason is printed once.
 - `list` no longer shows records of long-gone sessions as deaf agents
   (OLIMPUSSW-1635). `NO RECIBE` needs proof (running process or live
   connection); the rest is `SESIÓN TERMINADA`, `NO SE SABE` or one `SIN DATOS`
