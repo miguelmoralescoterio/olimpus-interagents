@@ -31,7 +31,11 @@ SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
 EXPIRED_REASON = "expired"
 REDACTED_MESSAGE_TEXT = "<redacted; pass --include-text to export message text>"
-DEFAULT_SETTINGS = {"retention_days": 60, "purge_batch_limit": 5000}
+DEFAULT_SETTINGS = {
+    "retention_days": 60, "purge_batch_limit": 5000, "purge_interval_minutes": 30,
+    # Longer on purpose: events are what an incident is reconstructed from.
+    "events_retention_days": 180,
+}
 # A message leaves together with its last piece of reception evidence (inbox row
 # or delivery), so a batch must fit at least those two rows to make progress.
 MIN_PURGE_BATCH = 2
@@ -337,6 +341,7 @@ def ensure_events(conn: sqlite3.Connection) -> None:
           count integer not null default 0,
           code text not null default ''
         );
+        create index if not exists idx_events_at on events(at);
         """
     )
 
@@ -377,6 +382,8 @@ def retention_settings(conn: sqlite3.Connection) -> RetentionSettings:
     return RetentionSettings(
         days=_int_setting(stored, "retention_days"),
         batch_limit=_int_setting(stored, "purge_batch_limit"),
+        interval_minutes=_int_setting(stored, "purge_interval_minutes"),
+        events_days=_int_setting(stored, "events_retention_days"),
     )
 
 
@@ -394,6 +401,7 @@ def purge_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> Purg
 
     Oldest messages go first with their deliveries and inbox row, whether or not
     anybody received them; then old, non-active sessions nothing refers to.
+    Events have their own window (`purge_events_older_than`).
     `days <= 0` disables retention. Never runs VACUUM and never touches
     `messages.log`.
     """
@@ -407,17 +415,22 @@ def purge_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> Purg
     with conn:
         deleted, gone = _purge_messages(conn, cutoff, limit)
         deleted += _purge_sessions(conn, cutoff, limit - deleted)
+    remaining = _count_purgeable(conn, cutoff, limit)
     return PurgeReport(
         deleted=deleted,
         purged_unread=gone[DELIVERED],
         purged_undelivered=gone[UNDELIVERED],
-        remaining=_count_purgeable(conn, cutoff),
+        remaining=remaining,
         took_ms=int((time.monotonic() - started) * 1000),
+        older_than_days=days,
+        remaining_capped=remaining >= limit,
     )
 
 
 def _purge_messages(conn: sqlite3.Connection, cutoff: str, limit: int) -> tuple[int, Counter]:
     """(rows deleted, how many messages left at each reach)."""
+    # Every message costs at least one row, so a batch never needs more than
+    # `limit` of them: without this bound each sweep would load the whole backlog.
     old = conn.execute(
         "select id from messages where created_at < ? order by created_at, seq limit ?",
         (cutoff, limit),
@@ -502,17 +515,83 @@ def _purge_sessions(conn: sqlite3.Connection, cutoff: str, budget: int) -> int:
     ).rowcount
 
 
-def _count_purgeable(conn: sqlite3.Connection, cutoff: str) -> int:
-    queries = [
-        "select count(*) from messages where created_at < ?",
-        *(
-            f"""select count(*) from {table} t join messages m on m.id = t.message_id
-                where m.created_at < ?"""
-            for table in ("message_deliveries", "inbox")
-        ),
-        f"select count(*) {_PURGEABLE_SESSIONS}",
-    ]
-    return sum(conn.execute(query, (cutoff,)).fetchone()[0] for query in queries)
+def purge_events_older_than(conn: sqlite3.Connection, *, days: int, limit: int) -> int:
+    """Delete at most `limit` events older than `days` days (`<= 0` keeps all)."""
+    if days <= 0:
+        return 0
+    if limit < 1:
+        raise RetentionConfigError("purge batch limit must be at least 1")
+    cutoff = (_utcnow() - timedelta(days=days)).isoformat()
+    with conn:
+        return conn.execute(
+            "delete from events where id in (select id from events where at < ? limit ?)",
+            (cutoff, limit),
+        ).rowcount
+
+
+# One row per eligible item, so each count can stop early. `cross join` keeps the
+# age index on `messages` as the outer loop.
+_ELIGIBLE = (
+    "select 1 from messages where created_at < ?",
+    *(
+        f"""select 1 from messages m cross join {table} t on t.message_id = m.id
+            where m.created_at < ?"""
+        for table in ("message_deliveries", "inbox")
+    ),
+    f"select 1 {_PURGEABLE_SESSIONS}",
+)
+
+
+def _count_purgeable(conn: sqlite3.Connection, cutoff: str, cap: int) -> int:
+    """Rows still eligible, counted no further than `cap`: an exact count walks
+    every old delivery and costs seconds on each sweep."""
+    total = 0
+    for query in _ELIGIBLE:
+        if total >= cap:
+            break
+        total += conn.execute(
+            f"select count(*) from ({query} limit ?)", (cutoff, cap - total),
+        ).fetchone()[0]
+    return total
+
+
+# A delivery with no trace of reception. Anything read, delivered or answered is
+# evidence and never leaves through this path.
+_PENDING_BETWEEN = """
+    from messages m cross join message_deliveries d on d.message_id = m.id
+    where m.created_at >= ? and m.created_at < ?
+      and d.delivery_state = 'pending' and d.disposition = 'none'
+      and d.delivered_at is null and d.read_at is null
+"""
+
+
+def count_pending_deliveries(conn: sqlite3.Connection, since: str, before: str) -> int:
+    return conn.execute(f"select count(*) {_PENDING_BETWEEN}", (since, before)).fetchone()[0]
+
+
+def purge_pending_deliveries(
+    conn: sqlite3.Connection, since: str, before: str, limit: int,
+) -> int:
+    """Delete at most `limit` never-received deliveries of messages created in
+    [since, before). Messages and inbox rows stay. Only ever run by hand."""
+    with conn:
+        return conn.execute(
+            f"""delete from message_deliveries where rowid in (
+                  select d.rowid {_PENDING_BETWEEN} limit ?)""",
+            (since, before, limit),
+        ).rowcount
+
+
+def size_bytes(conn: sqlite3.Connection) -> int:
+    pages = conn.execute("pragma page_count").fetchone()[0]
+    return pages * conn.execute("pragma page_size").fetchone()[0]
+
+
+def vacuum(conn: sqlite3.Connection) -> None:
+    """Rewrite the database to give freed pages back. Locks it all and needs
+    free disk, so nothing automatic calls this."""
+    conn.execute("vacuum")
+    conn.execute("pragma wal_checkpoint(truncate)")
 
 
 def _migrate_001(conn: sqlite3.Connection) -> None:
@@ -1390,60 +1469,6 @@ def catch_up_broadcasts(
     return len(rows)
 
 
-def purge_expired(
-    conn: sqlite3.Connection,
-    *,
-    now: str,
-    retention_days: float,
-) -> dict[str, int]:
-    """Garbage-collect terminal history older than the retention window.
-
-    Deletes:
-      (a) message_deliveries whose outcome is terminal — disposition in
-          {replied, skipped, failed} or delivery_state == 'read' — once the
-          terminal timestamp (`read_at`, always set on those paths) is older
-          than `retention_days`.
-      (b) messages whose own `expires_at` lapsed more than `retention_days`
-          ago AND that no longer have any outstanding (pending/delivered)
-          delivery.
-
-    Never touches pending or delivered-but-unread rows regardless of age —
-    those still need to be drained. `retention_days <= 0` disables the purge
-    entirely (no-op), matching INTERAGENTS_RETENTION_DAYS' off-by-default
-    posture during local dev.
-    """
-    if retention_days <= 0:
-        return {"deliveries": 0, "messages": 0}
-    cutoff = (datetime.fromisoformat(now) - timedelta(days=retention_days)).isoformat()
-    with conn:
-        deliveries_deleted = conn.execute(
-            """
-            delete from message_deliveries
-            where (
-                    disposition in ('replied', 'skipped', 'failed')
-                    or delivery_state = 'read'
-                  )
-              and read_at is not null
-              and read_at < ?
-            """,
-            (cutoff,),
-        ).rowcount
-        messages_deleted = conn.execute(
-            """
-            delete from messages
-            where expires_at is not null
-              and expires_at < ?
-              and not exists (
-                    select 1 from message_deliveries d
-                    where d.message_id = messages.id
-                      and d.delivery_state in ('pending', 'delivered')
-                  )
-            """,
-            (cutoff,),
-        ).rowcount
-    return {"deliveries": deliveries_deleted, "messages": messages_deleted}
-
-
 class SqliteMessageStore:
     """`ports.MessageStore` over one SQLite connection.
 
@@ -1510,11 +1535,23 @@ class SqliteMessageStore:
     def unanswered_for_agent(self, *, name: str, now: str) -> tuple[int, str | None]:
         return unanswered_for_agent(self.connection, name=name, now=now)
 
-    def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]:
-        return purge_expired(self.connection, now=now, retention_days=retention_days)
-
     def retention_settings(self) -> RetentionSettings:
         return retention_settings(self.connection)
+
+    def purge_events_older_than(self, days: int, limit: int) -> int:
+        return purge_events_older_than(self.connection, days=days, limit=limit)
+
+    def count_pending_deliveries(self, since: str, before: str) -> int:
+        return count_pending_deliveries(self.connection, since, before)
+
+    def purge_pending_deliveries(self, since: str, before: str, limit: int) -> int:
+        return purge_pending_deliveries(self.connection, since, before, limit)
+
+    def size_bytes(self) -> int:
+        return size_bytes(self.connection)
+
+    def vacuum(self) -> None:
+        vacuum(self.connection)
 
     def purge_older_than(self, days: int, limit: int) -> PurgeReport:
         return purge_older_than(self.connection, days=days, limit=limit)

@@ -399,7 +399,7 @@ event holds ids, names, counts and codes, **never message text**.
 - Exit 1: the database could not be read.
 - With SQLite persistence turned off nothing is recorded, and the command says so.
 
-The table is not purged yet.
+Events older than `events_retention_days` (180) are removed by the server.
 
 ## rename — disconnect + reconnect
 
@@ -536,28 +536,53 @@ Installing jobs or restoring is the user's call: never do it on your own.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
-## retention — old history (nothing runs it yet)
+## retention — old history
 
-The store can delete history older than a number of days, one bounded batch per
-call. **No command and no server task triggers it yet** (the scheduler and a
-manual `VACUUM` command are pending, PR5b).
+The server removes history older than a number of days, **one bounded batch every
+30 minutes**. It waits a full interval after starting, so it never delays the
+startup, and a failed batch is logged and retried on the next one. A large backlog
+therefore drains over days, on purpose. A batch is committed in slices of 500
+rows and the bus is served between them.
 
 Settings live in the `settings` table of `interagents.sqlite3` and are read on
-every sweep, so a change needs no restart:
+every sweep, so a change needs no restart (a new interval applies after the wait
+already in progress):
 
-| key                 | default | meaning                                                    |
-| :------------------ | :------ | :--------------------------------------------------------- |
-| `retention_days`    | `60`    | Age that makes history deletable. `0` or less = disabled.  |
-| `purge_batch_limit` | `5000`  | Most rows one sweep removes, all tables. At least `2`.     |
+| key                      | default | meaning                                                     |
+| :----------------------- | :------ | :---------------------------------------------------------- |
+| `retention_days`         | `60`    | Age that makes history deletable. `0` or less = disabled.   |
+| `events_retention_days`  | `180`   | The same for the `events` table, on its own window.         |
+| `purge_batch_limit`      | `5000`  | Most rows one sweep removes. At least `2`.                  |
+| `purge_interval_minutes` | `30`    | Wait between sweeps. At least `1`.                          |
 
-A value that is not an integer (or a limit below `2`) makes the sweep fail
-without deleting anything.
+A value that cannot be used makes the sweep fail without deleting anything.
+`INTERAGENTS_RETENTION_DAYS` is **no longer read**.
 
-What a sweep removes: old messages, whether or not anybody read them, with their
-deliveries and inbox rows; then old, non-active sessions nothing refers to. It
-never touches `messages.log`, never runs `VACUUM` (the file does not shrink) and
-reports counts only: `deleted`, `purged_undelivered` (reached no process),
-`purged_unread` (reached one, never marked read), `remaining`, `took_ms`.
+What a sweep removes: old messages, **whether or not anybody read them**, with
+their deliveries and inbox rows; then old, non-active sessions nothing refers to.
+Events are removed separately, by their own window. It never touches
+`messages.log` and never runs `VACUUM`. `server.log` gets counts only:
+`purge: deleted= older_than= purged_undelivered= purged_unread= remaining= took=`
+(`remaining=5000+` means at least another batch; it is not counted further).
+
+### maintenance — manual only
+
+Both commands only describe what they would do unless `--yes` is given.
+
+`python3 <bin>/maintenance.py vacuum [--yes]` gives freed disk space back.
+**Stop the bus first**: every listener and the launchd job, or a client starts a
+new server in the middle. It refuses while the port answers, and needs free disk
+of at least twice the database. Because snapshots are copy-on-write clones, a
+rewrite leaves the older ones holding a full copy of the old database: it takes
+and verifies a snapshot, runs `VACUUM`, takes and verifies another, and only then
+removes **every other snapshot**, including the previous verified ones. If either
+snapshot does not verify, none is removed.
+
+`python3 <bin>/maintenance.py purge-pending --since YYYY-MM-DD --before YYYY-MM-DD [--yes]`
+deletes deliveries **that nobody ever received** of messages created in that
+range, ahead of the retention window. Anything delivered, read or answered is
+kept, as are the messages and the inbox. `--before` must be at least a day old.
+It deletes real data: run it only with the operator's authorization.
 
 ## Truncated messages
 

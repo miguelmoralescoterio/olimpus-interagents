@@ -77,6 +77,14 @@ def _rows(store):
     }
 
 
+def _event(store, at):
+    store.record_event(ports.EventRecord(at=at, kind="server_started"))
+
+
+def _events(store):
+    return _column(store, "select at from events order by at")
+
+
 def _total(store):
     return sum(_rows(store).values())
 
@@ -103,7 +111,10 @@ class TestSettings:
     def test_a_new_database_holds_the_defaults(self, store):
         stored = dict(store.connection.execute("select key, value from settings").fetchall())
 
-        assert stored == {"retention_days": "60", "purge_batch_limit": "5000"}
+        assert stored == {
+            "retention_days": "60", "purge_batch_limit": "5000",
+            "purge_interval_minutes": "30", "events_retention_days": "180",
+        }
         assert store.retention_settings() == RetentionSettings(days=60, batch_limit=5000)
 
     def test_reopening_keeps_the_values_somebody_changed(self, tmp_data_dir):
@@ -420,3 +431,107 @@ class TestLimitsOfTheSweep:
     def test_the_report_is_immutable(self):
         with pytest.raises(AttributeError):
             ports.PurgeReport().deleted = 1
+
+
+class TestRemaining:
+    @pytest.mark.parametrize("messages, limit, remaining, capped", [
+        (8, 4, 4, True),
+        (5, 6, 4, False),
+    ])
+    def test_it_is_counted_no_further_than_the_batch_limit(
+        self, store, messages, limit, remaining, capped,
+    ):
+        for index in range(messages):
+            _message(store, f"m{index}")
+
+        report = store.purge_older_than(RETENTION_DAYS, limit)
+
+        assert (report.remaining, report.remaining_capped) == (remaining, capped)
+
+    def test_the_cap_holds_across_every_kind_of_row(self, store):
+        _direct(store, "m1", at=_ago(90))
+        for index in range(3):
+            _direct(store, f"n{index}", at=_ago(80))
+        _session(store, "orphan")
+
+        report = store.purge_older_than(RETENTION_DAYS, 3)
+
+        assert (report.remaining, report.remaining_capped) == (3, True)
+
+    def test_recent_rows_are_never_reported_as_remaining(self, store):
+        _direct(store, "recent", at=RECENT)
+
+        report = store.purge_older_than(RETENTION_DAYS, ROOMY)
+
+        assert (report.remaining, report.remaining_capped) == (0, False)
+
+    def test_the_report_says_which_window_it_used(self, store):
+        assert store.purge_older_than(RETENTION_DAYS, ROOMY).older_than_days == RETENTION_DAYS
+
+
+class TestBatchSelectIsBounded:
+    def test_a_sweep_never_loads_more_old_messages_than_its_limit(self, store):
+        for index in range(8):
+            _message(store, f"m{index}")
+        statements: list[str] = []
+        store.connection.set_trace_callback(statements.append)
+
+        store.purge_older_than(RETENTION_DAYS, 3)
+
+        batch = [s for s in statements if s.startswith("select id from messages where")]
+        assert [s.rsplit(" ", 2)[-2:] for s in batch] == [["limit", "3"]]
+
+
+class TestEventWindow:
+    def test_purging_messages_leaves_the_events_alone(self, store):
+        _message(store, "m1", at=_ago(4000))
+        _event(store, _ago(4000))
+
+        store.purge_older_than(RETENTION_DAYS, ROOMY)
+
+        assert _events(store) == [_ago(4000)]
+        assert _messages(store) == []
+
+    def test_events_follow_their_own_window_and_not_the_message_one(self, store):
+        _event(store, _ago(181))
+        _event(store, _ago(179))
+        _event(store, _ago(61))
+        _message(store, "m1", at=_ago(4000))
+
+        deleted = retention.sweep_events(store)
+
+        assert deleted == 1
+        assert _events(store) == [_ago(179), _ago(61)]
+        assert _messages(store) == ["m1"]
+
+    def test_the_event_window_is_configurable(self, store):
+        _event(store, _ago(31))
+        _event(store, _ago(29))
+        _set(store, "events_retention_days", "30")
+
+        assert retention.sweep_events(store) == 1
+        assert _events(store) == [_ago(29)]
+
+    @pytest.mark.parametrize("days", ["0", "-5"])
+    def test_zero_or_negative_days_keeps_every_event(self, store, days):
+        _event(store, _ago(4000))
+        _set(store, "events_retention_days", days)
+
+        assert retention.sweep_events(store) == 0
+        assert _events(store) == [_ago(4000)]
+
+    def test_events_leave_one_batch_at_a_time(self, store):
+        for index in range(5):
+            _event(store, _ago(200 + index))
+        _set(store, "purge_batch_limit", "2")
+
+        assert retention.sweep_events(store) == 2
+        assert len(_events(store)) == 3
+
+    def test_a_limit_below_one_removes_no_event(self, store):
+        _event(store, _ago(200))
+
+        with pytest.raises(RetentionConfigError, match="at least 1"):
+            store.purge_events_older_than(180, 0)
+
+        assert _events(store) == [_ago(200)]
