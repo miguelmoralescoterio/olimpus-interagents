@@ -6,6 +6,7 @@ and after it changes.
 
 from __future__ import annotations
 
+from bin import shared
 from tests.test_ack_and_zombies import _agent, _next
 from tests.test_resend_and_expiry import (  # noqa: F401  (bus is a fixture)
     _leave,
@@ -56,3 +57,47 @@ class TestResendFollowsTheName:
         owner = await _connect_and_collect(srv, port, token, "luffy")
 
         assert (other, owner) == ([], ["owed01"])
+
+
+RECONNECTS = 3
+
+
+def _all_rows(srv):
+    return sorted(tuple(r) for r in srv._store.connection.execute(
+        "select message_id, session_id, delivery_state from message_deliveries"))
+
+
+async def _reconnect_without_acking(srv, port, token):
+    ws, sid, _ = await _agent(port, token, "luffy", capabilities=[shared.CAP_ACK])
+    pushed = []
+    while (frame := await _no_msg(ws)) is not None:
+        pushed.append(frame["msg_id"])
+    await _leave(srv, ws, sid)
+    return pushed
+
+
+class TestReconnectingCopiesNothing:
+    """Copying every unreceived delivery to each new session of a name is what
+    filled the table with millions of rows (OLIMPUSSW-1648)."""
+
+    async def test_reconnecting_leaves_no_rows_behind_until_something_is_received(self, bus):
+        srv, port, token = bus
+        await _owed_to_an_absent_agent(srv, port, token, created_at=storage_now())
+        _store(srv._store.connection, "seen01", session="gone", created_at=storage_now())
+        srv._store.mark_delivered(
+            message_id="seen01", session_id="gone", delivered_at=storage_now())
+        # Whatever the first connection settles (filing under the name) is done.
+        await _reconnect_without_acking(srv, port, token)
+        before = _all_rows(srv)
+
+        pushes = [await _reconnect_without_acking(srv, port, token) for _ in range(RECONNECTS)]
+
+        assert pushes == [["owed01"]] * RECONNECTS, "the owed message must stay owed"
+        assert _all_rows(srv) == before, "a reconnect copied deliveries"
+
+        await _connect_and_collect(srv, port, token, "luffy")
+        received = _all_rows(srv)
+        await _connect_and_collect(srv, port, token, "luffy")
+
+        assert len(received) == len(before) + 1, "receiving adopts exactly one row"
+        assert _all_rows(srv) == received
