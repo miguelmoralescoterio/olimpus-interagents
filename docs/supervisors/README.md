@@ -74,6 +74,12 @@ file. Tested with SQLite 3.47.1 (the bus runtime) and 3.53.
   the snapshot; `messages.log` and the token; index/table mismatches, which
   `quick_check` does not detect.
 
+### What a restore loses
+
+Snapshots are taken every 2 minutes but verified every 30, and only a verified one
+is restored: expect to lose **up to 32 minutes of writes**. After restoring, record
+it: `python3 skills/interagents/bin/rescues.py note --what restored-snapshot`.
+
 ### Restore a verified snapshot
 
 Pick one that has a `.ok` file next to it (it is a single file). Keep the server

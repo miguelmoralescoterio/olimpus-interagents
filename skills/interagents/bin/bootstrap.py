@@ -8,8 +8,12 @@ store: a typo must not leave the bus writing somewhere nobody expects.
 from __future__ import annotations
 
 import os
-from bin import failure_trace, recorder, shared, snapshots, storage
-from bin.ports import LifecycleObserver, MessageStore, SnapshotStore, StoreConfigError
+from bin import (
+    failure_trace, recorder, rescue_file, rescuelog, shared, snapshots, storage,
+)
+from bin.ports import (
+    LifecycleObserver, MessageStore, RescueLog, SnapshotStore, StoreConfigError,
+)
 
 STORE_ENV = "INTERAGENTS_STORE"
 DEFAULT_STORE = "sqlite"
@@ -59,6 +63,18 @@ def open_event_recorder(store: MessageStore | None) -> recorder.EventRecorder:
 def lifecycle_observers(events: recorder.EventRecorder) -> tuple[LifecycleObserver, ...]:
     """Who hears about agents coming and going."""
     return (events,)
+
+
+def open_rescue_log() -> RescueLog:
+    return rescue_file.FileRescueLog(shared.data_dir() / "rescues.jsonl")
+
+
+def open_rescue_failure_trace() -> failure_trace.FileFailureTrace:
+    return failure_trace.FileFailureTrace(shared.data_dir() / "rescues.failures.json")
+
+
+def open_rescue_recorder() -> rescuelog.RescueRecorder:
+    return rescuelog.RescueRecorder(open_rescue_log(), open_rescue_failure_trace())
 
 
 def open_snapshots() -> SnapshotStore:

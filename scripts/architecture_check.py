@@ -36,6 +36,8 @@ LAYERS = {
     "failure_trace": 1,
     "recorder": 1,
     "launchd": 0,
+    "rescue_file": 1,
+    "rescuelog": 1,
     "retention": 1,
     "snapshots": 1,
     "vigil": 1,
@@ -52,6 +54,7 @@ LAYERS = {
     "events": 3,
     "maintenance": 3,
     "mcp_stdio": 3,
+    "rescues": 3,
     "state": 3,
     "watchdog": 3,
     "loop": 4,
@@ -66,6 +69,7 @@ RESTRICTED_LIBRARIES = {
 # runs `launchctl`, and only the spawn arbitration may ask it.
 RESTRICTED_MODULES = {
     "launchd": frozenset({"spawn"}),
+    "rescue_file": frozenset({"bootstrap"}),
     "snapshots": frozenset({"bootstrap"}),
     "storage": frozenset({"bootstrap"}),
 }

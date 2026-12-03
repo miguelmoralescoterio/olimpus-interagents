@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Rescue registry and `bin/rescues.py` (OLIMPUSSW-1586, PR8): server starts (a
+  start after an unclean death says so), stops, outages and gaps seen by the
+  watchdog, `disconnect --name` and manual notes. `report` exits 1 when the
+  registry cannot be read and 3 when something may be missing, never a quiet zero.
+- The watchdog declares what a restore loses (`restore_window_s`, 32 minutes with
+  the shipped settings): snapshots are taken every 2 minutes, verified every 30.
+- Sleep and `SIGKILL` end-to-end tests with real processes.
+
 ### Changed
 - Retention now runs (OLIMPUSSW-1586, PR9b). **The server deletes history older
   than 60 days**, one bounded batch every 30 minutes, never at startup. Old

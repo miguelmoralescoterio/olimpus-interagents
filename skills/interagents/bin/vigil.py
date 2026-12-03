@@ -28,6 +28,15 @@ class Policy:
     keep: int
 
 
+def restore_window_s(verify_every_s: float, pass_interval_s: float) -> float:
+    """Worst age of the newest verified snapshot while passes and checks succeed.
+
+    Only a verified snapshot is restored, and one is verified per period, on the
+    first pass after it: the writes since then are what a restore loses.
+    """
+    return verify_every_s + pass_interval_s
+
+
 def server_events(previous: dict, probe: Probe) -> list[dict]:
     """A restart between two passes shows only as a new pid, so compare it."""
     was_up = previous.get("up")

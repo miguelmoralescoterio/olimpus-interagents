@@ -238,6 +238,8 @@ class Server:
         self._ready.set()
         log.info("interagents server listening on %s", self.port)
         self._record("server_started")
+        self._rescues = bootstrap.open_rescue_recorder()
+        self._rescues.server_started()
 
         self._expire_undelivered()
         self._roster.started = time.time()
@@ -255,6 +257,7 @@ class Server:
             server.close()
             await server.wait_closed()
             self._record("server_stopped")
+            self._rescues.note("server_stopped")
             if self._store is not None:
                 self._store.close()
             # Only remove the pidfile/meta if they still belong to this server
@@ -865,6 +868,8 @@ class Server:
         recorded = self._record_disconnect(target, by)
         self._agent_left(target, presence.DISCONNECTED)
         log.info("%r disconnected %r (session %s)", by, name, target.session_id)
+        # Somebody had to drop an agent by hand: that is a rescue.
+        self._rescues.note("manual", code="disconnected-agent", agent=name)
         await self._broadcast_event(
             {"op": "peer_left", "session_id": target.session_id}, exclude=target.session_id,
         )

@@ -32,6 +32,12 @@ from bin import bootstrap, shared, vigil
 PROBE_TIMEOUT_S = 5.0
 VERIFY_EVERY_S = 1800.0
 STALE_AFTER_S = 3 * VERIFY_EVERY_S
+# The launchd job's StartInterval.
+PASS_INTERVAL_S = 120.0
+# Passes further apart than this were not watching: asleep, stopped or unloaded.
+GAP_AFTER_S = 3 * PASS_INTERVAL_S
+# Events that also belong in the rescue registry.
+RESCUE_KINDS = ("server_down", "server_up", "server_restarted")
 KEEP = 3
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 2
@@ -42,7 +48,7 @@ def log_path() -> Path:
 
 
 def state_path() -> Path:
-    return shared.data_dir() / "watchdog.state.json"
+    return shared.watchdog_state_path()
 
 
 async def _handshake(host: str, port: int) -> None:
@@ -94,6 +100,16 @@ def _record(events: list[dict], at: str) -> None:
         print(line, flush=True)
 
 
+def _note_rescues(previous: dict, events: list[dict], now: float) -> None:
+    registry = bootstrap.open_rescue_recorder()
+    last = previous.get("checked_at")
+    if last is not None and now - last > GAP_AFTER_S:
+        registry.note("watch_gap", count=round(now - last))
+    for event in events:
+        if event["event"] in RESCUE_KINDS:
+            registry.note(event["event"])
+
+
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--host", default="127.0.0.1")
@@ -114,8 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments(argv)
     shared.secure_dir(shared.data_dir())
     now = datetime.now(tz=timezone.utc)
+    previous = _read_state()
+    window = vigil.restore_window_s(args.verify_every_seconds, PASS_INTERVAL_S)
     state, events = vigil.run_once(
-        previous=_read_state(),
+        previous=previous,
         probe=probe(args.host, args.port),
         snapshots=bootstrap.open_snapshots(),
         now=now.timestamp(),
@@ -124,7 +142,12 @@ def main(argv: list[str] | None = None) -> int:
             args.verify_every_seconds, args.stale_after_seconds, args.keep,
         ),
     )
+    state["restore_window_s"] = window
+    for event in events:
+        if event["event"] in ("backup_verified", "verified_backup_stale"):
+            event["restore_window_s"] = window
     _record(events, now.isoformat())
+    _note_rescues(previous, events, now.timestamp())
     _write_state(state)
     failed = (not state["up"] or state["stale"]
               or any(e["event"] in vigil.FAILURES for e in events))
