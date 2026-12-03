@@ -220,7 +220,10 @@ class TestTheRecordCannotBeWritten:
         ghost, _, _ = await _agent(port, token, "ghost")
         target = next(c for c in srv._registry.values() if c.name == "ghost")
 
+        names_during_notice = []
+
         async def stuck(_frame):
+            names_during_notice.append(_names(srv))
             await asyncio.Event().wait()
 
         monkeypatch.setattr(server_mod, "DISCONNECT_NOTICE_TIMEOUT_S", 0.05)
@@ -232,6 +235,7 @@ class TestTheRecordCannotBeWritten:
         assert code == 0
         assert ghost.close_code == 4002
         assert "disconnect notice to 'ghost' not sent: TimeoutError" in caplog.text
+        assert names_during_notice == [["milk"]], "the name is free before the notice"
         await milk.close()
 
 
@@ -283,8 +287,14 @@ class TestTheListenerStops:
         milk, _ = await _requester(port, token)
 
         await _cli("--name", "ghost")
+        stopped_alone, _ = await asyncio.wait({running}, timeout=3.0)
+        listener.stop()
+        _, still_running = await asyncio.wait({running}, timeout=3.0)
+        for task in still_running:
+            task.cancel()
 
-        assert await asyncio.wait_for(running, timeout=3.0) == 0
+        assert stopped_alone, "the listener kept running after being disconnected"
+        assert running.result() == 0
         assert "[interagents] disconnected by 'milk'; not reconnecting" in capsys.readouterr().out
         assert _names(srv) == ["milk"]
         await milk.close()
