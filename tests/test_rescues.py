@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import plistlib
 import runpy
 import sys
@@ -317,6 +318,37 @@ class TestNoteCommand:
             runpy.run_path(rescues.__file__, run_name="__main__")
 
         assert stopped.value.code == rescues.EXIT_UNREADABLE
+
+
+class TestScriptBootstrap:
+    def test_it_re_executes_under_the_runtime_venv(self, tmp_path, monkeypatch):
+        python = tmp_path / ".olimpus" / "interagents" / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        calls = []
+
+        def execv(path, argv):
+            calls.append((path, argv))
+            raise SystemExit(0)
+
+        monkeypatch.delenv("INTERAGENTS_NO_REEXEC", raising=False)
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(os, "execv", execv)
+        monkeypatch.setattr(sys, "argv", [rescues.__file__, "report"])
+
+        with pytest.raises(SystemExit):
+            runpy.run_path(rescues.__file__)
+
+        assert calls == [(str(python), [str(python), rescues.__file__, "report"])]
+
+    def test_it_finds_its_package_when_run_from_anywhere(self, monkeypatch):
+        skill = str(Path(rescues.__file__).resolve().parent.parent)
+        monkeypatch.setenv("INTERAGENTS_NO_REEXEC", "1")
+        monkeypatch.setattr(sys, "path", [p for p in sys.path if p != skill])
+
+        runpy.run_path(rescues.__file__)
+
+        assert sys.path[0] == skill
 
 
 class TestServerLeavesRows:
