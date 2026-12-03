@@ -434,14 +434,14 @@ class TestLimitsOfTheSweep:
 
 
 class TestRemaining:
-    @pytest.mark.parametrize("limit, remaining, capped", [
-        (4, 4, True),
-        (6, 4, False),
+    @pytest.mark.parametrize("messages, limit, remaining, capped", [
+        (6, 4, 4, True),
+        (5, 6, 4, False),
     ])
     def test_it_is_counted_no_further_than_the_batch_limit(
-        self, store, limit, remaining, capped,
+        self, store, messages, limit, remaining, capped,
     ):
-        for index in range(limit // 2 + 2):
+        for index in range(messages):
             _message(store, f"m{index}")
 
         report = store.purge_older_than(RETENTION_DAYS, limit)

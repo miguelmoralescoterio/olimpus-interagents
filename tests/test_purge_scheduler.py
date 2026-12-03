@@ -57,10 +57,12 @@ def _purge_lines(caplog):
 
 
 async def _until(condition):
-    async def poll():
-        while not condition():
-            await asyncio.sleep(FAST)
-    await asyncio.wait_for(poll(), timeout=2.0)
+    """Poll for up to two seconds; an unmet condition fails as an assertion."""
+    clock = asyncio.get_running_loop()
+    deadline = clock.time() + 2.0
+    while not condition() and clock.time() < deadline:
+        await asyncio.sleep(FAST)
+    assert condition(), "the purge task did not get there in time"
 
 
 class TestPause:
