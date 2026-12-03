@@ -76,7 +76,7 @@ class TestCapabilityNegotiation:
         ws, _, _, welcome = await _agent(port, token, "milk")
         await ws.close()
 
-        assert welcome["capabilities"] == [shared.CAP_ACCEPTED, shared.CAP_ACK]
+        assert welcome["capabilities"] == list(shared.SERVER_CAPABILITIES)
 
     @pytest.mark.parametrize("offered", [None, "accepted", ["unknown"], [1], {"accepted": True}])
     async def test_unusable_offers_leave_the_sender_on_the_legacy_contract(self, bus, offered):

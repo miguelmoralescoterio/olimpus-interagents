@@ -99,7 +99,7 @@ class TestAckNegotiation:
         ws, _, welcome = await _agent(port, token, "luffy", capabilities=ACK)
         await ws.close()
 
-        assert welcome["capabilities"] == [shared.CAP_ACCEPTED, shared.CAP_ACK]
+        assert welcome["capabilities"] == list(shared.SERVER_CAPABILITIES)
 
     async def test_an_ack_without_negotiating_it_is_refused(self, bus):
         _, port, token = bus
@@ -678,7 +678,7 @@ class TestListenerAgainstAnyServer:
     ):
         shown, frames = self._listen(tmp_data_dir, free_port, monkeypatch, [shared.CAP_ACK])
 
-        assert frames[0]["capabilities"] == [shared.CAP_ACK]
+        assert frames[0]["capabilities"] == list(shared.LISTENER_CAPABILITIES)
         assert shown == ["m1"]
         assert [f for f in frames if f["op"] == "ack"] == [
             {"op": "ack", "msg_id": "m1"}, {"op": "ack", "msg_id": "m1"},

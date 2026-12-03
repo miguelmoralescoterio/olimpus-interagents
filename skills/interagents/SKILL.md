@@ -126,6 +126,7 @@ When the user invokes `/interagents [args]`, parse `args` to dispatch:
 | `/interagents mark-skipped <msg-id>`        | Mark a received message as skipped.                               |
 | `/interagents mark-failed <msg-id>`         | Mark a received message as failed.                                |
 | `/interagents disconnect`                   | TaskStop the running monitor.                                     |
+| `/interagents disconnect --name <agent>`    | Drop another agent from the bus.                                  |
 | `/interagents auto-start [on\|off\|status]` | Toggle plugin auto-start (edits `monitors.json` `when` field).    |
 
 ## connect — start the monitor
@@ -400,6 +401,30 @@ kill $(python3 <bin>/list.py --self | grep listener_pid | awk '{print $NF}')
 ```
 
 Then close the second terminal where the listener was running.
+
+### Disconnect another agent
+
+```bash
+python3 <bin>/disconnect.py --name <agent>
+```
+
+For a ghost or a stuck session. Any connected session may do it to any other;
+the name must match exactly. The target is told who asked, then closed, and
+`sessions.disconnected_by` keeps the requester's name (the last such request).
+It leaves the bus **by protocol: no process is killed**.
+
+**It may come back, and that is not a failure of the command:**
+
+- A listener supervised by `launchd` with `KeepAlive` (or any supervisor) is
+  restarted and reconnects.
+- A listener started from an older build does not understand the notice and
+  reconnects by itself; the command prints a `note:` saying so.
+- A running server from an older build answers `unknown_op` and nothing changes.
+
+If **your** monitor prints `[interagents] disconnected by '<name>'; not reconnecting`,
+do not re-arm it: tell the user.
+
+`disconnect.py --help` only prints help; an unknown argument is an error.
 
 ## auto-start — toggle plugin auto-start mode
 

@@ -77,6 +77,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     migrate(conn)
     ensure_inbox(conn)
     ensure_settings(conn)
+    ensure_disconnected_by(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -191,6 +192,23 @@ def ensure_settings(conn: sqlite3.Connection) -> None:
     if missing:
         with conn:
             conn.executemany("insert or ignore into settings values (?, ?, ?)", missing)
+
+
+def ensure_disconnected_by(conn: sqlite3.Connection) -> None:
+    """Add `sessions.disconnected_by`. Additive, outside `user_version` like the
+    inbox: an older build names its columns and never sees it."""
+    if _has_disconnected_by(conn):
+        return
+    try:
+        conn.execute("alter table sessions add column disconnected_by text")
+    except sqlite3.OperationalError:
+        # Another process may have added it between the check and the alter.
+        if not _has_disconnected_by(conn):
+            raise
+
+
+def _has_disconnected_by(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "disconnected_by" for row in conn.execute("pragma table_info(sessions)"))
 
 
 def _utcnow() -> datetime:
@@ -510,19 +528,24 @@ def mark_session_disconnected(
     *,
     session_id: str,
     disconnected_at: str,
-) -> None:
-    conn.execute(
+    disconnected_by: str | None = None,
+) -> bool:
+    """Close the session. `disconnected_by` names who asked for it; it records
+    the last such request, so neither a later close nor a reconnect erases it."""
+    cur = conn.execute(
         """
         update sessions
         set status = 'disconnected',
             disconnected_at = ?,
             updated_at = ?,
-            last_seen_at = ?
+            last_seen_at = ?,
+            disconnected_by = coalesce(?, disconnected_by)
         where id = ?
         """,
-        (disconnected_at, disconnected_at, disconnected_at, session_id),
+        (disconnected_at, disconnected_at, disconnected_at, disconnected_by, session_id),
     )
     conn.commit()
+    return cur.rowcount > 0
 
 
 def touch_session(
@@ -1351,9 +1374,12 @@ class SqliteMessageStore:
             last_seen_at=last_seen_at,
         )
 
-    def mark_session_disconnected(self, *, session_id: str, disconnected_at: str) -> None:
-        mark_session_disconnected(
+    def mark_session_disconnected(
+        self, *, session_id: str, disconnected_at: str, disconnected_by: str | None = None,
+    ) -> bool:
+        return mark_session_disconnected(
             self.connection, session_id=session_id, disconnected_at=disconnected_at,
+            disconnected_by=disconnected_by,
         )
 
     def touch_session(self, *, session_id: str, seen_at: str) -> bool:

@@ -6,6 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Disconnect another agent: `disconnect --name <agent>` (OLIMPUSSW-1586, PR9c).
+  - New `disconnect_peer` op, exact name only. The target gets a `disconnected`
+    notice before the close (code 4002); a listener that negotiated the
+    `disconnect` capability stops instead of reconnecting. No process is killed.
+  - `sessions.disconnected_by` (additive `alter table`, no `user_version` bump;
+    rollback = run the previous build).
+  - `disconnect.py` now parses its arguments: `--help` does nothing and an
+    unknown argument is an error. Before, any argument disconnected the session.
+
+### Fixed
+- `send` and `list` printed `connect failed:` with no reason when the connection
+  timed out; they now say `timed out`.
 - Configurable retention of old history (OLIMPUSSW-1586, PR5a). **Nothing triggers
   it yet**: the scheduler and a manual `VACUUM` command are pending (PR5b).
   - `settings(key, value, updated_at)` with `retention_days` (60) and

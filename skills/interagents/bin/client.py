@@ -405,6 +405,9 @@ class Client:
                         await self._show(payload)
                         if acks:
                             await self._ack(ws, payload.get("msg_id"))
+                    elif op == "disconnected":
+                        self._leave_the_bus(payload.get("by"))
+                        return
                     elif op in ("peer_joined", "peer_left", "renamed"):
                         if self.verbose:
                             _print_line(f"[interagents] {op}: {payload}")
@@ -415,6 +418,12 @@ class Client:
                             _print_line(f"[interagents] {op}: {payload}")
             finally:
                 ping_task.cancel()
+
+    def _leave_the_bus(self, by) -> None:
+        """Another session disconnected this one: stop, do not reconnect."""
+        who = shared.sanitize_for_stdout(str(by or ""))[:40]
+        _print_line(f"[interagents] disconnected by {who!r}; not reconnecting")
+        self._stop.set()
 
     async def _show(self, payload: dict) -> None:
         """Hand one message to the consumer, once per msg_id.

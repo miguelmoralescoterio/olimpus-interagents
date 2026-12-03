@@ -83,7 +83,7 @@ async def _run(args) -> int:
             open_timeout=shared.CLIENT_CONNECT_TIMEOUT_S,
         )
     except (OSError, asyncio.TimeoutError) as e:
-        print(f"connect failed: {e or 'timed out'}", file=sys.stderr)
+        print(f"connect failed: {str(e) or 'timed out'}", file=sys.stderr)
         return 1
 
     try:

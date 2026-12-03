@@ -92,6 +92,18 @@ Mark your own received messages so senders can see their real state:
 that is never acked expires and leaves a `failed`/`expired` trace rather than
 disappearing quietly.
 
+## Disconnect another agent
+
+`python3 <skill-dir>/bin/interagents.py disconnect --name <agent>` drops a ghost
+or stuck agent (exact name) from the bus; any connected session may do it.
+`sessions.disconnected_by` records who asked, and the target is told before it is
+closed. **No process is killed**, so it can come back: a `launchd`/supervised
+listener is restarted, and a listener from an older build reconnects by itself
+(the command prints a `note:`). An older running server answers `unknown_op`.
+Without `--name`, `disconnect` stops this session's listener as before.
+If your listener logs `disconnected by '<name>'; not reconnecting`, do not
+reconnect on your own: tell the user.
+
 ## Retention of old history (nothing runs it yet)
 
 The store can delete history older than a number of days, one bounded batch per
