@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import runpy
 import sqlite3
 import sys
@@ -463,6 +464,32 @@ def test_an_agent_the_bus_does_not_know_cannot_name_itself(capsys, monkeypatch, 
 
 # --- who cannot receive ------------------------------------------------------
 
+def _evidence(**known):
+    return presence.Evidence(**{
+        "connected": (), "ended": (), "live": (), "live_complete": True,
+        "last_seen": {"luffy": "2026-01-05"}, "seen_since": "2026-01-04", **known})
+
+
+@pytest.mark.parametrize("known, expected", [
+    ({"live": ("luffy",)}, presence.NO_MONITOR),
+    ({"live": ("luffy",), "last_seen": {}}, presence.NO_MONITOR),
+    ({"live": ("luffy",), "ended": ("luffy",)}, presence.NO_MONITOR),
+    ({}, presence.UNKNOWN),
+    ({"last_seen": {"luffy": "2026-01-04"}}, presence.UNKNOWN),
+    ({"last_seen": {"luffy": "2026-01-03"}}, presence.STALE),
+    ({"last_seen": {}}, presence.STALE),
+    ({"ended": ("luffy",)}, presence.ENDED),
+    ({"ended": ("luffy",), "last_seen": {}}, presence.STALE),
+    ({"last_seen": {}, "live_complete": False}, presence.UNKNOWN),
+    ({"last_seen": {}, "live_complete": False, "ended": ("luffy",)}, presence.ENDED),
+])
+def test_only_proof_makes_an_absent_agent_deaf(known, expected):
+    found = presence.cannot_receive(
+        undelivered={"luffy": (2, PAST)}, evidence=_evidence(**known), unconfirmed_before=PAST)
+
+    assert [d.state for d in found] == [expected]
+
+
 @pytest.mark.parametrize("connected, ended, since, expected", [
     ((), (), "2026-01-02", presence.NO_MONITOR),
     ((), ("luffy",), "2026-01-02", presence.ENDED),
@@ -471,7 +498,8 @@ def test_an_agent_the_bus_does_not_know_cannot_name_itself(capsys, monkeypatch, 
 ])
 def test_cannot_receive_tells_absent_ended_and_stuck_apart(connected, ended, since, expected):
     found = presence.cannot_receive(
-        undelivered={"luffy": (2, since)}, connected=connected, ended=ended,
+        undelivered={"luffy": (2, since)},
+        evidence=_evidence(connected=connected, ended=ended, live=() if ended else ("luffy",)),
         unconfirmed_before="2026-01-02")
 
     assert [d.state for d in found] == ([expected] if expected else [])
@@ -506,6 +534,8 @@ async def test_the_listing_says_who_cannot_receive(buses, ended):  # noqa: F811
     await _gone(srv, "luffy")
     if ended:
         srv._store.mark_session_ended(name="luffy", session_id="sid-luffy", at=_now())
+    else:
+        identity.write(os.getpid(), identity.Identity("luffy", "sid-luffy", "claude"))
     await milk.send(json.dumps({"op": "send", "to": "luffy", "text": BODY}))
     await _settle(lambda: srv._store.inbox_for_name(name="luffy", now=_now()))
 
@@ -544,9 +574,11 @@ def test_the_list_command_words_each_way_of_not_receiving():
         for n, s in (("a", "no_monitor"), ("b", "ended"), ("c", "unconfirmed"))
     ]})
 
-    assert [line.split(" (")[1].split(")")[0] for line in lines] == [
-        "sin monitor", "su sesión terminó", "conectado pero no confirma"]
-    assert all(line.startswith("NO RECIBE: ") and "3 mensajes" in line for line in lines)
+    assert [line.split(";")[0] for line in lines] == [
+        "NO RECIBE: a (proceso vivo, sin monitor)",
+        "NO RECIBE: c (conectado pero no confirma)",
+        "SESIÓN TERMINADA: b (su sesión terminó)"]
+    assert all("3 mensajes" in line for line in lines)
     assert list_cli._warnings({"receive_checked": False}) == [
         "NO PUDE comprobar quién no está recibiendo"]
 
@@ -555,6 +587,10 @@ def test_the_list_command_words_each_way_of_not_receiving():
     ({"receive_checked": True, "cannot_receive": [
         {"name": "nami", "state": "unconfirmed", "waiting": 1, "since": PAST}]}, True, False),
     ({"receive_checked": True, "cannot_receive": []}, False, False),
+    ({"receive_checked": True, "cannot_receive": [
+        {"name": "nami", "state": "unknown", "waiting": 1, "since": PAST}]}, False, False),
+    ({"receive_checked": True, "cannot_receive": [
+        {"name": "nami", "state": "stale", "waiting": 1, "since": PAST}]}, False, False),
     ({}, False, True),
 ])
 async def test_the_table_does_not_show_a_deaf_agent_like_a_healthy_one(
@@ -587,6 +623,101 @@ async def test_the_table_does_not_show_a_deaf_agent_like_a_healthy_one(
     row = next(line for line in out.out.splitlines() if line.startswith("nami"))
     assert row.endswith("NO-RECIBE") is marked
     assert ("versión anterior" in out.err) is warned
+
+
+async def test_a_deaf_agent_is_reported_and_a_ghost_is_not_shown_as_one(buses):  # noqa: F811
+    srv, port, token = await buses()
+    milk, _, _ = await _agent(port, token, "milk")
+    for name in ("luffy", "byakuya", "near"):
+        ws, _, _ = await _agent(port, token, name, sid=f"sid-{name}")
+        await ws.close()
+        await _gone(srv, name)
+        await milk.send(json.dumps({"op": "send", "to": name, "text": BODY}))
+        await _settle(lambda: srv._store.inbox_for_name(name=name, now=_now()))
+    with srv._store.connection as conn:
+        conn.execute("update agents set last_seen_at = ? where name in ('byakuya', 'near')", (PAST,))
+    identity.write(os.getpid(), identity.Identity("luffy", "sid-luffy", "claude"))
+    identity.write(DEAD_PID, identity.Identity("byakuya", "sid-byakuya", "claude"))
+
+    listing = await _list(milk)
+    await milk.close()
+
+    assert listing["processes_checked"] is True
+    assert [line.split(";")[0] for line in list_cli._warnings(
+        {k: v for k, v in listing.items() if k != "missing"})] == [
+        "NO RECIBE: luffy (proceso vivo, sin monitor)",
+        "SIN DATOS: 2 nombres sin actividad en 7 días tienen 2 mensajes esperando",
+    ]
+
+
+async def test_the_listing_says_when_processes_could_not_be_checked(
+    buses, monkeypatch,  # noqa: F811
+):
+    srv, port, token = await buses()
+    milk, _, _ = await _agent(port, token, "milk")
+    monkeypatch.setattr(identity, "live_names", lambda: (set(), False))
+
+    listing = await _list(milk)
+    await milk.close()
+
+    assert listing["processes_checked"] is False
+
+
+def test_the_names_without_activity_are_given_when_asked():
+    resp = {"cannot_receive": [
+        {"name": n, "state": presence.STALE, "waiting": 2, "since": PAST}
+        for n in ("byakuya", "near")]}
+
+    assert list_cli._warnings(resp)[0].endswith("(--all los nombra)")
+    assert list_cli._warnings(resp, show_stale=True)[0].endswith(": byakuya, near")
+
+
+def test_an_unread_agent_is_not_buried_under_absent_names():
+    lines = list_cli._warnings({
+        "cannot_receive": [{"name": "near", "state": "unknown", "waiting": 1, "since": PAST}],
+        "sessions": [{"name": "milk", "unanswered": 5, "unanswered_since": PAST}],
+        "processes_checked": False,
+    })
+
+    assert [line.split(":")[0] for line in lines] == [
+        "SIN LEER", "NO PUDE comprobar qué procesos siguen vivos", "NO SE SABE"]
+
+
+def test_the_running_processes_are_the_ones_with_an_identity():
+    identity.write(os.getpid(), identity.Identity("luffy", "s1"))
+    identity.write(DEAD_PID, identity.Identity("byakuya", "s2"))
+
+    assert identity.live_names() == ({"luffy"}, True)
+
+
+def test_a_reused_pid_does_not_keep_a_name_alive(monkeypatch):
+    identity.write(os.getpid(), identity.Identity("luffy", "s1"))
+    monkeypatch.setattr(identity, "_started", lambda pid: 2.0)
+
+    assert identity.live_names() == (set(), True)
+
+
+def test_no_identity_directory_means_nobody_is_running():
+    assert identity.live_names() == (set(), True)
+
+
+@pytest.mark.parametrize("breakage", ["bad_file", "bad_name", "no_psutil", "no_access"])
+def test_a_process_check_that_cannot_finish_says_so(monkeypatch, breakage):
+    identity.write(os.getpid(), identity.Identity("luffy", "s1"))
+    expected = {"luffy"}
+    if breakage == "bad_file":
+        (shared.clients_dir() / f"{os.getppid()}.identity").write_text("not json")
+    elif breakage == "bad_name":
+        (shared.clients_dir() / "abc.identity").write_text("{}")
+    elif breakage == "no_psutil":
+        monkeypatch.setattr(shared, "can_see_process_tree", lambda: False)
+    else:
+        def denied(self):
+            raise PermissionError(self)
+        monkeypatch.setattr(type(shared.clients_dir()), "iterdir", denied)
+        expected = set()
+
+    assert identity.live_names() == (expected, False)
 
 
 # --- entry points ------------------------------------------------------------

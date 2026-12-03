@@ -38,7 +38,7 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, policy, presence, retention, shared
+from bin import bootstrap, identity, policy, presence, retention, shared
 from bin.ports import (
     LifecycleEvent, LifecycleObserver, MessageStore, RetentionConfigError, StoreConfigError,
 )
@@ -976,12 +976,16 @@ class Server:
         if self._store is None:
             return {"receive_checked": False}, set()
         now = datetime.now(tz=timezone.utc)
+        since = (now - DEAF_WINDOW).isoformat()
         try:
             ended = self._store.ended_agents()
+            live, live_complete = identity.live_names()
             deaf = presence.cannot_receive(
                 undelivered=self._store.undelivered_by_name(
-                    now=now.isoformat(), since=(now - DEAF_WINDOW).isoformat()),
-                connected=connected, ended=ended,
+                    now=now.isoformat(), since=since),
+                evidence=presence.Evidence(
+                    connected=connected, ended=ended, live=live, live_complete=live_complete,
+                    last_seen=self._store.agents_last_seen(), seen_since=since),
                 unconfirmed_before=(now - UNCONFIRMED_AFTER).isoformat(),
             )
         except Exception as e:
@@ -989,6 +993,7 @@ class Server:
             return {"receive_checked": False}, set()
         return {
             "receive_checked": True,
+            "processes_checked": live_complete,
             "cannot_receive": [asdict(entry) for entry in deaf],
         }, ended - connected
 

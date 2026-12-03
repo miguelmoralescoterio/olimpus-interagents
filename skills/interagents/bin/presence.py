@@ -102,10 +102,14 @@ def looks_unread(
     return waited.total_seconds() >= min_seconds
 
 
-# Why an agent is not receiving.
+# Why mail is not getting to a name. The first two are proven deafness.
 NO_MONITOR = "no_monitor"
-ENDED = "ended"
 UNCONFIRMED = "unconfirmed"
+ENDED = "ended"
+UNKNOWN = "unknown"
+# No sign of it for the whole window: reported, but not as an agent that is there.
+STALE = "stale"
+DEAF = frozenset({NO_MONITOR, UNCONFIRMED})
 
 
 @dataclass(frozen=True)
@@ -116,17 +120,43 @@ class Deaf:
     since: str
 
 
+@dataclass(frozen=True)
+class Evidence:
+    """What the bus knows about whether a name is still there.
+
+    `live` are names whose agent process is running. `live_complete` False means
+    some process could not be checked, so absence from `live` proves nothing.
+    """
+
+    connected: Collection[str]
+    ended: Collection[str]
+    live: Collection[str]
+    live_complete: bool
+    last_seen: Mapping[str, str]
+    seen_since: str
+
+
 def cannot_receive(
-    *, undelivered: Mapping[str, tuple[int, str]], connected: Collection[str],
-    ended: Collection[str], unconfirmed_before: str,
+    *, undelivered: Mapping[str, tuple[int, str]], evidence: Evidence,
+    unconfirmed_before: str,
 ) -> tuple[Deaf, ...]:
     """Names with mail that is not getting to them. A connected one counts once
     its oldest message is older than `unconfirmed_before`: a push in flight is
     not a failure."""
     found = []
     for name, (waiting, since) in sorted(undelivered.items()):
-        if name not in connected:
-            found.append(Deaf(name, ENDED if name in ended else NO_MONITOR, waiting, since))
+        if name not in evidence.connected:
+            found.append(Deaf(name, _absent(name, evidence), waiting, since))
         elif since < unconfirmed_before:
             found.append(Deaf(name, UNCONFIRMED, waiting, since))
     return tuple(found)
+
+
+def _absent(name: str, evidence: Evidence) -> str:
+    """A name that is not connected. Nothing is set aside as stale unless every
+    process could be checked: when in doubt it stays on its own line."""
+    if name in evidence.live:
+        return NO_MONITOR
+    if evidence.live_complete and evidence.last_seen.get(name, "") < evidence.seen_since:
+        return STALE
+    return ENDED if name in evidence.ended else UNKNOWN

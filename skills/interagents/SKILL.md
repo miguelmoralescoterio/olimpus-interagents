@@ -586,10 +586,20 @@ without the monitor), and re-arm.
 - The monitor writes `clients/<pid>.identity`, which survives it. A session that
   connected with an older build has none: reconnect once.
 
-`list.py` prints `NO RECIBE: <name>` (and `NO-RECIBE` on its row) for an agent
-whose mail is not arriving: no monitor, session ended, or connected but not
-confirming for 2 minutes. It looks 7 days back. It needs a restarted server; an
-older one makes `list.py` say it could not check.
+`list.py` reports mail that is not arriving (messages of the last 7 days):
+
+- `NO RECIBE: <name>` (and `NO-RECIBE` on its row): proven deaf. Its agent
+  process is running without a monitor, or it is connected and has not
+  confirmed for 2 minutes.
+- `SESIÓN TERMINADA: <name>`: its session said it was over.
+- `NO SE SABE: <name>`: seen in the last 7 days, no known process. Not the same
+  as deaf.
+- `SIN DATOS: <n> nombres…`: no activity in 7 days, counted in one line;
+  `list.py --all` names them.
+- `NO PUDE comprobar…`: the check failed; nothing is set aside as inactive.
+
+It needs a restarted server; an older one makes `list.py` say it could not
+check.
 
 ## decisions — questions waiting for somebody
 
