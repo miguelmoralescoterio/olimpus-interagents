@@ -114,6 +114,39 @@ class FailureTrace(Protocol):
     def read(self) -> LostEvents | None: ...
 
 
+@dataclass(frozen=True)
+class RescueEntry:
+    """One thing that fell, came back or was done by hand. No free text."""
+
+    at: str
+    kind: str
+    code: str = ""
+    agent: str = ""
+    count: int = 0
+
+
+@dataclass(frozen=True)
+class RescueRecords:
+    """`damaged` counts lines that could not be understood."""
+
+    entries: tuple[RescueEntry, ...]
+    damaged: int = 0
+
+
+class RescueLogUnreadable(RuntimeError):
+    """The registry could not be read. This is never the same as it being empty."""
+
+
+class RescueLogMissing(RescueLogUnreadable):
+    """There is no registry yet."""
+
+
+class RescueLog(Protocol):
+    def append(self, entry: RescueEntry) -> None: ...
+
+    def read(self) -> RescueRecords: ...
+
+
 class MessageStore(Protocol):
     def close(self) -> None: ...
 

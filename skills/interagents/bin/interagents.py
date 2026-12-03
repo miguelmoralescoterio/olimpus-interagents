@@ -30,6 +30,7 @@ KNOWN_COMMANDS = {
     "connect", "disconnect", "list", "status", "drain", "send", "broadcast", "export",
     "loop", "mcp-stdio", "get-message", "mark-read", "mark-replied",
     "mark-skipped", "mark-failed", "install-deps", "maintenance",
+    "rescues",
 }
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
@@ -168,8 +169,10 @@ def main() -> int:
 
     sub.add_parser("maintenance", help="manual vacuum / purge-pending (see maintenance --help)")
 
-    if sys.argv[1:2] == ["maintenance"]:
-        return _exec_script("maintenance.py", sys.argv[2:])
+    sub.add_parser("rescues", help="what fell and what was done by hand (see rescues --help)")
+
+    if sys.argv[1:2] in (["maintenance"], ["rescues"]):
+        return _exec_script(f"{sys.argv[1]}.py", sys.argv[2:])
     args = parser.parse_args(_normalize_argv(sys.argv[1:]))
     if args.cmd == "connect":
         argv: list[str] = []

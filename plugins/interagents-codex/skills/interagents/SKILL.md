@@ -150,6 +150,17 @@ Install and restore (`docs/supervisors/README.md`) only if the user asks.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
+## Restores and rescues
+
+Only a snapshot with its `.ok` is restored, and one is verified every 30 minutes:
+a restore loses **up to 32 minutes of writes**, not 2.
+
+- `python3 <skill-dir>/bin/interagents.py rescues report [--days 7]` — exit 0 read
+  whole, 1 unreadable (**not** zero rescues), 3 something may be missing.
+- `... rescues note --what killed-process|restarted-server|restored-snapshot|disconnected-agent|other`
+  — note anything done by hand; server crashes, outages and `disconnect --name`
+  are recorded by themselves.
+
 ## Retention of old history
 
 The server removes one bounded batch of old history every 30 minutes (never at

@@ -136,6 +136,7 @@ def test_only_the_composition_root_may_import_the_storage_adapter(clean_tree):
     assert gate.check(clean_tree) == []
     assert gate.RESTRICTED_MODULES == {
         "launchd": frozenset({"spawn"}),
+        "rescue_file": frozenset({"bootstrap"}),
         "snapshots": frozenset({"bootstrap"}),
         "storage": frozenset({"bootstrap"}),
     }

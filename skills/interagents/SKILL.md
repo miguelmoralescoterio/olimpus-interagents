@@ -536,6 +536,33 @@ Installing jobs or restoring is the user's call: never do it on your own.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
+### what a restore loses
+
+Only a snapshot with its `.ok` is restored, and one is verified every 30 minutes,
+not each one. So a restore loses **up to 32 minutes of writes**, not the 2 minutes
+between snapshots (more if verification is failing: `verified_backup_stale`). The
+watchdog writes the number as `restore_window_s` in its state and in the
+`backup_verified` events.
+
+## rescues — what fell and what was done by hand
+
+```
+python3 <bin>/rescues.py report [--days 7]
+python3 <bin>/rescues.py note --what killed-process|restarted-server|restored-snapshot|disconnected-agent|other [--agent NAME]
+```
+
+The registry (`rescues.jsonl`, outside the database so a restore does not erase
+it) gets rows by itself: every server start (`clean`, `unclean` = the previous run
+died, `first`, `unknown`) and stop, `server_down`/`server_up`/`server_restarted`
+and `watch_gap` from the watchdog, and `disconnect --name`. **Anything else done
+by hand must be noted**: kill a hung process or restore a snapshot, then `note` it.
+
+- Exit 0: the registry was read whole. Zero means none *noted or detected*, and a
+  hung agent leaves no row; the report says both under its counts.
+- Exit 1: it could not be read. **This is not zero rescues.**
+- Exit 3 and `INCOMPLETE:`: the registry is younger than the window, has damaged
+  or lost entries, or the watchdog is not running.
+
 ## retention — old history
 
 The server removes history older than a number of days, **one bounded batch every

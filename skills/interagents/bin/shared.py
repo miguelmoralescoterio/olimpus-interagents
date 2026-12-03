@@ -90,6 +90,10 @@ def server_log_path() -> Path:
     return data_dir() / "server.log"
 
 
+def watchdog_state_path() -> Path:
+    return data_dir() / "watchdog.state.json"
+
+
 def messages_log_path() -> Path:
     return data_dir() / "messages.log"
 
