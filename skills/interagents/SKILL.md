@@ -119,6 +119,7 @@ When the user invokes `/interagents [args]`, parse `args` to dispatch:
 | `/interagents drain [--limit N]`            | Print pending log-backed messages for hosts without live stdout.  |
 | `/interagents loop [--interval-seconds N]`  | Periodically drain for hosts without monitor/hook delivery.       |
 | `/interagents inbox [--name N]`             | List the by-name inbox: where each message stands (no text).      |
+| `/interagents events [--limit N]`           | Latest bus events: ids, names and codes (no text).                |
 | `/interagents get-message <msg-id>`         | Print one persisted SQLite message.                               |
 | `/interagents export [--table ...]`         | Export persisted state as redacted JSON.                          |
 | `/interagents mark-read <msg-id>`           | Mark a received message as read.                                  |
@@ -376,6 +377,29 @@ preserves them.
 When replying to a specific peer message, include
 `--in-reply-to-message-id <msg-id>` so SQLite can mark the original delivery
 as `replied` automatically for `done:` and `answer:` replies.
+
+## events — what happened on the bus
+
+```
+Bash("python3 <bin>/events.py")              # latest 20, oldest first
+Bash("python3 <bin>/events.py --limit 200")  # 1 to 1000
+```
+
+The server records `server_started`/`server_stopped`, `agent_connected`/
+`agent_reconnected`/`agent_left` (with the reason), `message_queued`,
+`persist_failed`, `delivery_failed` and `pulses_expired` (with a count). An
+event holds ids, names, counts and codes, **never message text**.
+
+- Exit 0: the answer is whole. `mostrando N; hay más` on stderr only means older
+  events exist: raise `--limit`.
+- Exit 3 and `INCOMPLETO:` on stderr: events that belong to what you asked for
+  could not be written. Do not read the absence of an event as proof that it did
+  not happen. The loss is counted in `events.failures.json` in the data dir, with
+  the error type only; the server keeps running.
+- Exit 1: the database could not be read.
+- With SQLite persistence turned off nothing is recorded, and the command says so.
+
+The table is not purged yet.
 
 ## rename — disconnect + reconnect
 

@@ -81,8 +81,40 @@ class LifecycleObserver(Protocol):
     def on_lifecycle(self, event: LifecycleEvent) -> None: ...
 
 
+@dataclass(frozen=True)
+class EventRecord:
+    """One durable fact about the bus. No field takes free text."""
+
+    kind: str
+    at: str
+    agent: str = ""
+    session_id: str = ""
+    message_id: str = ""
+    count: int = 0
+    code: str = ""
+
+
+@dataclass(frozen=True)
+class LostEvents:
+    """Events that could not be written. `count` None: the trace is unreadable."""
+
+    count: int | None
+    last_at: str
+    last_error: str
+
+
+class FailureTrace(Protocol):
+    def note(self, *, error: str, at: str) -> None: ...
+
+    def read(self) -> LostEvents | None: ...
+
+
 class MessageStore(Protocol):
     def close(self) -> None: ...
+
+    def record_event(self, event: EventRecord) -> None: ...
+
+    def recent_events(self, *, limit: int) -> list[EventRecord]: ...
 
     def agent_joined(self, *, name: str, label: str, session_id: str, at: str) -> bool: ...
 

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
-from bin import shared
+from bin import eventschema, shared
 from bin.policy import (  # noqa: F401  (re-exported: callers and tests import them from here)
     PULSE_PREFIX,
     QUEUED_KIND,
@@ -25,7 +25,7 @@ from bin.policy import (  # noqa: F401  (re-exported: callers and tests import t
     pulse_expires_at,
     receive_strategy_for,
 )
-from bin.ports import PurgeReport, RetentionConfigError, RetentionSettings
+from bin.ports import EventRecord, PurgeReport, RetentionConfigError, RetentionSettings
 
 SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
@@ -79,6 +79,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     ensure_settings(conn)
     ensure_disconnected_by(conn)
     ensure_agents(conn)
+    ensure_events(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -319,6 +320,50 @@ def unanswered_for_agent(
         (name, now),
     ).fetchone()
     return row[0], row[1]
+
+
+def ensure_events(conn: sqlite3.Connection) -> None:
+    """The durable event log. Additive, outside `user_version` like the inbox.
+    No column holds free text."""
+    conn.executescript(
+        """
+        create table if not exists events (
+          id integer primary key autoincrement,
+          at text not null,
+          kind text not null,
+          agent text not null default '',
+          session_id text not null default '',
+          message_id text not null default '',
+          count integer not null default 0,
+          code text not null default ''
+        );
+        """
+    )
+
+
+def record_event(conn: sqlite3.Connection, event: EventRecord) -> None:
+    eventschema.validate(
+        kind=event.kind, agent=event.agent, session_id=event.session_id,
+        message_id=event.message_id, count=event.count, code=event.code,
+    )
+    with conn:
+        conn.execute(
+            "insert into events (at, kind, agent, session_id, message_id, count, code) "
+            "values (?, ?, ?, ?, ?, ?, ?)",
+            (event.at, event.kind, event.agent, event.session_id, event.message_id,
+             event.count, event.code),
+        )
+
+
+def recent_events(conn: sqlite3.Connection, *, limit: int) -> list[EventRecord]:
+    """The latest `limit` events, newest first, walking the primary key."""
+    return [
+        EventRecord(**dict(row)) for row in conn.execute(
+            "select kind, at, agent, session_id, message_id, count, code "
+            "from events order by id desc limit ?",
+            (max(0, limit),),
+        )
+    ]
 
 
 def _utcnow() -> datetime:
@@ -1434,6 +1479,10 @@ class SqliteMessageStore:
     def open(cls, path: Path | None = None, *, force: bool = False) -> "SqliteMessageStore":
         return cls(connect(path, force=force))
 
+    @staticmethod
+    def enabled() -> bool:
+        return sqlite_enabled()
+
     @classmethod
     def open_if_present(cls) -> "SqliteMessageStore | None":
         """Open the existing database; None when persistence is off or none exists.
@@ -1451,6 +1500,12 @@ class SqliteMessageStore:
         return mark_stale_sessions(
             self.connection, checked_at=checked_at, grace_seconds=grace_seconds,
         )
+
+    def record_event(self, event: EventRecord) -> None:
+        record_event(self.connection, event)
+
+    def recent_events(self, *, limit: int) -> list[EventRecord]:
+        return recent_events(self.connection, limit=limit)
 
     def agent_joined(self, *, name: str, label: str, session_id: str, at: str) -> bool:
         return agent_joined(

@@ -162,6 +162,29 @@ not) with their deliveries and inbox rows, and old unreferenced sessions; never
 `messages.log`, never `VACUUM`. It reports counts only: `deleted`,
 `purged_undelivered`, `purged_unread`, `remaining`, `took_ms`.
 
+## events — what happened on the bus
+
+```
+python3 <skill-dir>/bin/events.py            # latest 20, oldest first
+python3 <skill-dir>/bin/events.py --limit 200  # 1 to 1000
+```
+
+The server records `server_started`/`server_stopped`, `agent_connected`/
+`agent_reconnected`/`agent_left` (with the reason), `message_queued`,
+`persist_failed`, `delivery_failed` and `pulses_expired` (with a count). An
+event holds ids, names, counts and codes, **never message text**.
+
+- Exit 0: the answer is whole. `mostrando N; hay más` on stderr only means older
+  events exist: raise `--limit`.
+- Exit 3 and `INCOMPLETO:` on stderr: events that belong to what you asked for
+  could not be written. Do not read the absence of an event as proof that it did
+  not happen. The loss is counted in `events.failures.json` in the data dir, with
+  the error type only; the server keeps running.
+- Exit 1: the database could not be read.
+- With SQLite persistence turned off nothing is recorded, and the command says so.
+
+The table is not purged yet.
+
 ## Inspecting state
 
 Use `python3 <skill-dir>/bin/interagents.py export` to inspect persisted

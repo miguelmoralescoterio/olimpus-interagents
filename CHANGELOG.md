@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Durable `events` table and `bin/events.py` (OLIMPUSSW-1586, PR5): server start
+  and stop, agents coming and going, queued, unstored and undelivered messages,
+  expired pulses. Ids, names, counts and codes only; no free-text column.
+  Additive table, no `user_version` bump (rollback = run the previous build).
+  - A write that fails does not stop the server: it is counted in
+    `events.failures.json` outside the database, and `events` exits 3.
+  - `LifecycleObserver` now has its first observer. The table is not purged yet.
+
 ### Changed
 - A named agent is identified by its name, not by the connection's `session_id`
   (OLIMPUSSW-1586, PR6): additive `agents` table (no `user_version` bump;
