@@ -369,6 +369,19 @@ def test_the_listener_leaves_the_identity_behind_and_drops_it_when_evicted():
     assert (kept.name, identity.current()) == ("luffy", None)
 
 
+def test_an_identity_that_cannot_be_removed_does_not_stop_the_eviction(monkeypatch, caplog):
+    def refuse(key):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(identity, "forget", refuse)
+    listener = client.Client(port=9, name="luffy", label="claude", ppid=KEY)
+
+    listener._leave_the_bus("milk")
+
+    assert listener._stop.is_set()
+    assert "identity not removed: PermissionError" in caplog.text
+
+
 def test_an_identity_that_cannot_be_written_is_said_by_the_monitor(monkeypatch, capsys):
     def refuse(key, who):
         raise PermissionError("no")
