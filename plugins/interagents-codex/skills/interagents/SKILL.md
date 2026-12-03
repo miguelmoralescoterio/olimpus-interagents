@@ -150,6 +150,16 @@ Install and restore (`docs/supervisors/README.md`) only if the user asks.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
+## Decisions waiting for somebody
+
+`python3 <skill-dir>/bin/interagents.py decisions ask --text '…'`, then
+`decisions list [--all] [--include-text]`, `decisions answer <id> --text '…'`,
+`decisions withdraw <id>`. A connected session acts under its own name (`--by` is
+for a plain terminal). You cannot answer your own question; an answer is never
+overwritten; only the asker withdraws. `list` exits **0** whole,
+**3** partial, **1** unreadable — never read 1 or 3 as "nothing to decide". It
+notifies nobody.
+
 ## Restores and rescues
 
 Only a snapshot with its `.ok` is restored, and one is verified every 30 minutes:

@@ -10,6 +10,7 @@ Rows come back as plain mappings so no adapter's row type leaks through.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Iterable, Mapping, Protocol
 
 
@@ -145,6 +146,42 @@ class RescueLog(Protocol):
     def append(self, entry: RescueEntry) -> None: ...
 
     def read(self) -> RescueRecords: ...
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A question waiting for somebody else. Timestamps are ISO-8601 with zone;
+    empty means it has not happened."""
+
+    id: str
+    asked_by: str
+    question: str
+    asked_at: str
+    answered_by: str = ""
+    answer: str = ""
+    answered_at: str = ""
+    withdrawn_by: str = ""
+    withdrawn_at: str = ""
+
+
+class DecisionStore(Protocol):
+    def add_decision(self, decision: Decision) -> None: ...
+
+    def get_decision(self, decision_id: str) -> Decision | None: ...
+
+    def decisions(self, *, include_closed: bool) -> list[Decision]: ...
+
+    def answer_decision(self, decision_id: str, *, by: str, answer: str, at: str) -> bool:
+        """False when it is not open: an answer is never overwritten."""
+        ...
+
+    def withdraw_decision(self, decision_id: str, *, by: str, at: str) -> bool: ...
+
+    def close(self) -> None: ...
 
 
 class MessageStore(Protocol):

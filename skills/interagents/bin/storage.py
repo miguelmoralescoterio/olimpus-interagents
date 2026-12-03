@@ -25,7 +25,9 @@ from bin.policy import (  # noqa: F401  (re-exported: callers and tests import t
     pulse_expires_at,
     receive_strategy_for,
 )
-from bin.ports import EventRecord, PurgeReport, RetentionConfigError, RetentionSettings
+from bin.ports import (
+    Decision, EventRecord, PurgeReport, RetentionConfigError, RetentionSettings,
+)
 
 SCHEMA_VERSION = 2
 SQLITE_ENABLED_ENV = "INTERAGENTS_SQLITE_ENABLED"
@@ -84,6 +86,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     ensure_disconnected_by(conn)
     ensure_agents(conn)
     ensure_events(conn)
+    ensure_decisions(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -344,6 +347,81 @@ def ensure_events(conn: sqlite3.Connection) -> None:
         create index if not exists idx_events_at on events(at);
         """
     )
+
+
+def ensure_decisions(conn: sqlite3.Connection) -> None:
+    """The decision inbox. Additive, outside `user_version` like the inbox.
+    Retention does not touch it."""
+    conn.executescript(
+        """
+        create table if not exists decisions (
+          id text primary key,
+          asked_by text not null,
+          question text not null,
+          asked_at text not null,
+          answered_by text not null default '',
+          answer text not null default '',
+          answered_at text not null default '',
+          withdrawn_by text not null default '',
+          withdrawn_at text not null default ''
+        );
+        """
+    )
+
+
+_OPEN = "answered_at = '' and withdrawn_at = ''"
+
+
+class SqliteDecisions:
+    """`ports.DecisionStore` over one SQLite connection."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    @classmethod
+    def open_if_present(cls) -> "SqliteDecisions | None":
+        if not sqlite_enabled() or not db_path().exists():
+            return None
+        return cls(connect())
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def add_decision(self, decision: Decision) -> None:
+        with self.connection:
+            self.connection.execute(
+                "insert into decisions (id, asked_by, question, asked_at) values (?, ?, ?, ?)",
+                (decision.id, decision.asked_by, decision.question, decision.asked_at),
+            )
+
+    def get_decision(self, decision_id: str) -> Decision | None:
+        row = self.connection.execute(
+            "select * from decisions where id = ?", (decision_id,),
+        ).fetchone()
+        return None if row is None else Decision(**dict(row))
+
+    def decisions(self, *, include_closed: bool) -> list[Decision]:
+        where = "" if include_closed else f"where {_OPEN}"
+        rows = self.connection.execute(
+            f"select * from decisions {where} order by asked_at, id",
+        ).fetchall()
+        return [Decision(**dict(row)) for row in rows]
+
+    def answer_decision(self, decision_id: str, *, by: str, answer: str, at: str) -> bool:
+        with self.connection:
+            return self.connection.execute(
+                f"update decisions set answered_by = ?, answer = ?, answered_at = ? "
+                f"where id = ? and {_OPEN}",
+                (by, answer, at, decision_id),
+            ).rowcount == 1
+
+    def withdraw_decision(self, decision_id: str, *, by: str, at: str) -> bool:
+        with self.connection:
+            return self.connection.execute(
+                f"update decisions set withdrawn_by = ?, withdrawn_at = ? "
+                f"where id = ? and {_OPEN}",
+                (by, at, decision_id),
+            ).rowcount == 1
 
 
 def record_event(conn: sqlite3.Connection, event: EventRecord) -> None:
