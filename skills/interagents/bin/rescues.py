@@ -33,6 +33,11 @@ from bin.ports import RescueLogUnreadable
 
 EXIT_UNREADABLE = 1
 EXIT_INCOMPLETE = 3
+# Printed right under the counts: a zero must not travel without its limits.
+LIMITS = (
+    "These count only what left a trace: a manual action nobody noted does not appear.",
+    "A hung agent leaves no row here: a quiet report does not mean every agent is alive.",
+)
 # Three missed watchdog passes (it runs every 120 s).
 WATCHDOG_STALE_AFTER_S = 360.0
 
@@ -66,9 +71,9 @@ def _report(args: argparse.Namespace) -> int:
     print(f"last {args.days} days: manual rescues noted={summary.manual} "
           f"outages={summary.outages} crashes={summary.crashes} "
           f"restarts={summary.restarts}")
+    print("\n".join(LIMITS))
     for index in range(len(summary.entries)):
         print(_line(summary.entries, index))
-    print("A manual action nobody noted does not appear here.")
     sys.stdout.flush()
     reasons = rescuelog.blind_spots(
         records, since, lost=bootstrap.open_rescue_failure_trace().read(),

@@ -557,7 +557,8 @@ died, `first`, `unknown`) and stop, `server_down`/`server_up`/`server_restarted`
 and `watch_gap` from the watchdog, and `disconnect --name`. **Anything else done
 by hand must be noted**: kill a hung process or restore a snapshot, then `note` it.
 
-- Exit 0: the registry was read whole. Zero means none *noted or detected*.
+- Exit 0: the registry was read whole. Zero means none *noted or detected*, and a
+  hung agent leaves no row; the report says both under its counts.
 - Exit 1: it could not be read. **This is not zero rescues.**
 - Exit 3 and `INCOMPLETE:`: the registry is younger than the window, has damaged
   or lost entries, or the watchdog is not running.

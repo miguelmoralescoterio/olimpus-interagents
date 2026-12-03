@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import websockets
 
 from bin import (
     bootstrap, interagents, rescue_file, rescuelog, rescues, shared, vigil, watchdog,
@@ -44,7 +45,12 @@ def _registry():
 
 
 def _kinds():
-    return [(e.kind, e.code) for e in _registry().read().entries]
+    """(kind, code) per row; no rows when there is no registry at all."""
+    try:
+        entries = _registry().read().entries
+    except RescueLogMissing:
+        return []
+    return [(e.kind, e.code) for e in entries]
 
 
 def _write(*entries):
@@ -140,8 +146,9 @@ class TestRecorder:
 
         recorded = bootstrap.open_rescue_recorder().note("server_down")
 
+        lost = bootstrap.open_rescue_failure_trace().read()
         assert recorded is False
-        assert bootstrap.open_rescue_failure_trace().read().count == 1
+        assert lost is not None and lost.count == 1
 
 
 class TestSummary:
@@ -227,7 +234,10 @@ class TestReportCommand:
         out = capsys.readouterr()
         assert out.out.splitlines()[0] == (
             "last 7 days: manual rescues noted=0 outages=0 crashes=0 restarts=0")
-        assert "A manual action nobody noted does not appear here." in out.out
+        assert out.out.splitlines()[1:] == [
+            "These count only what left a trace: a manual action nobody noted does not appear.",
+            "A hung agent leaves no row here: a quiet report does not mean every agent is alive.",
+        ]
         assert out.err == ""
 
     def test_no_registry_is_not_zero_rescues(self, tmp_data_dir, capsys):
@@ -243,7 +253,9 @@ class TestReportCommand:
 
         assert rescues.main(["report"]) == rescues.EXIT_INCOMPLETE
 
-        assert "INCOMPLETE: the watchdog has not run for" in capsys.readouterr().err
+        out = capsys.readouterr()
+        assert out.out.splitlines()[1:3] == list(rescues.LIMITS)
+        assert "INCOMPLETE: the watchdog has not run for" in out.err
 
     @pytest.mark.parametrize("content", [None, "not json", "{}", "[]"])
     def test_an_unusable_watchdog_state_is_incomplete(self, tmp_data_dir, capsys, content):
@@ -265,7 +277,7 @@ class TestReportCommand:
         rescues.main(["report", "--days", "1"])
 
         lines = [line.split(" ", 1)[1].strip() for line in
-                 capsys.readouterr().out.splitlines()[1:-1]]
+                 capsys.readouterr().out.splitlines()[1 + len(rescues.LIMITS):]]
         assert lines == [
             "server_down -> not seen back",
             "manual disconnected-agent luffy",
@@ -352,6 +364,34 @@ class TestScriptBootstrap:
 
 
 class TestServerLeavesRows:
+    async def test_dropping_an_agent_by_hand_leaves_a_manual_row(
+        self, tmp_data_dir, free_port,
+    ):
+        shared.secure_dir(tmp_data_dir)
+        token = shared.ensure_token(shared.token_path())
+        server = Server(host="127.0.0.1", port=free_port, idle_shutdown_minutes=10)
+        task = asyncio.create_task(server.serve())
+        await server.wait_ready()
+        sockets = []
+        for name in ("milk", "luffy"):
+            ws = await websockets.connect(f"ws://127.0.0.1:{free_port}/")
+            await ws.send(json.dumps({
+                "op": "hello", "role": "agent", "name": name, "label": "test",
+                "session_id": f"{name}-session", "token": token, "pid": os.getpid(),
+                "cwd": "/",
+            }))
+            assert json.loads(await ws.recv())["op"] == "welcome"
+            sockets.append(ws)
+
+        await sockets[0].send(json.dumps({"op": "disconnect_peer", "name": "luffy"}))
+        while json.loads(await sockets[0].recv())["op"] != "disconnected_ok":
+            pass
+        server.stop()
+        await asyncio.wait_for(task, timeout=5.0)
+
+        manual = [e for e in _registry().read().entries if e.kind == "manual"]
+        assert [(e.code, e.agent) for e in manual] == [("disconnected-agent", "luffy")]
+
     async def test_a_clean_run_leaves_a_start_and_a_stop(self, tmp_data_dir, free_port):
         shared.secure_dir(tmp_data_dir)
         for _ in range(2):
@@ -389,8 +429,8 @@ class TestWatchdogLeavesRows:
 
         _pass(free_port)
 
+        assert [kind for kind, _ in _kinds()] == ["opened", "watch_gap"]
         gap = _registry().read().entries[-1]
-        assert gap.kind == "watch_gap"
         assert 8 * 3600 <= gap.count < 8 * 3600 + 60
 
     def test_passes_on_schedule_leave_nothing(self, tmp_data_dir, free_port, monkeypatch):
@@ -446,4 +486,4 @@ class TestDeclaredRestoreWindow:
         state = json.loads(shared.watchdog_state_path().read_text())
         verified = [e for e in _watchdog_log() if e["event"] == "backup_verified"]
         assert state["restore_window_s"] == window
-        assert [e["restore_window_s"] for e in verified] == [window]
+        assert [e.get("restore_window_s") for e in verified] == [window]
