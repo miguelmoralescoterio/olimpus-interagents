@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from bin import shared, snapshots, storage
-from bin.ports import MessageStore, SnapshotStore, StoreConfigError
+from bin.ports import LifecycleObserver, MessageStore, SnapshotStore, StoreConfigError
 
 STORE_ENV = "INTERAGENTS_STORE"
 DEFAULT_STORE = "sqlite"
@@ -38,6 +38,12 @@ def open_existing_store() -> MessageStore | None:
     """The active store for a reader (a CLI): None when none is enabled or
     present yet, never a new empty one."""
     return ADAPTERS[store_kind()].open_if_present()
+
+
+def lifecycle_observers() -> tuple[LifecycleObserver, ...]:
+    """Who hears about agents coming and going. Nobody yet: the events table
+    plugs in here."""
+    return ()
 
 
 def open_snapshots() -> SnapshotStore:

@@ -27,6 +27,32 @@ import websockets
 
 from bin import shared, discover
 
+# The listing arrived but may not be everybody. Not 0, so a script cannot take it
+# for the whole picture; not 2, which argparse uses for a bad command line.
+EXIT_PARTIAL = 3
+
+
+def _warnings(resp: dict) -> list[str]:
+    """What the table cannot say by itself. Printed to stderr: scripts read the
+    first column of stdout as agent names."""
+    lines = []
+    missing = resp.get("missing") or []
+    if missing:
+        who = ", ".join(
+            f"{m['name']} ({m['reason']}, {m['gone_seconds']}s ago)" for m in missing
+        )
+        lines.append(f"PARCIAL: faltan {who}")
+    if resp.get("warming_up"):
+        lines.append("PARCIAL: el servidor acaba de arrancar; pueden faltar agentes")
+    for s in resp.get("sessions", []):
+        if s.get("unanswered"):
+            lines.append(
+                f"SIN LEER: {s.get('name')} tiene {s['unanswered']} mensajes sin responder "
+                f"desde hace {_format_since(s.get('unanswered_since', ''))} "
+                "y no ha enviado nada desde entonces"
+            )
+    return lines
+
 
 def _format_since(iso: str) -> str:
     try:
@@ -138,9 +164,12 @@ async def _run(args) -> int:
             since = _format_since(s.get("since", ""))
             sid = s.get("session_id", "")[:8]
             print(f"{name:<24} {label:<24} {cwd:<40} {since:<8} {sid}")
+        sys.stdout.flush()
+        for line in _warnings(resp):
+            print(line, file=sys.stderr)
     finally:
         await ws.close()
-    return 0
+    return EXIT_PARTIAL if resp.get("partial") else 0
 
 
 def main() -> int:

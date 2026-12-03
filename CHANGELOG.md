@@ -6,10 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- A named agent is identified by its name, not by the connection's `session_id`
+  (OLIMPUSSW-1586, PR6): additive `agents` table (no `user_version` bump;
+  rollback = run the previous build).
+- `list` exits 3 and prints `PARCIAL:` on stderr when it may not be everybody.
+- The server pings agents every 30 s and drops the ones that do not answer.
 - A client no longer spawns a server when a loaded launchd job serves that host
   and port: it waits for it (OLIMPUSSW-1586, PR6b).
 
 ### Added
+- `SIN LEER` mark in `list` for a connected agent that receives and sends nothing,
+  and an in-process lifecycle port (`LifecycleObserver`) with no observers yet.
+  Host hooks (`Stop`, `UserPromptSubmit`, `SessionStart`) are not part of it.
 - Server watchdog and database snapshots (OLIMPUSSW-1586, PR6b).
   - `bin/watchdog.py`: one pass per launchd interval (120 s). Records
     `server_down`/`server_up`/`server_restarted`, clones the database, verifies

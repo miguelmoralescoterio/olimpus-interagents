@@ -92,6 +92,32 @@ Mark your own received messages so senders can see their real state:
 that is never acked expires and leaves a `failed`/`expired` trace rather than
 disappearing quietly.
 
+## Identity is the name, and `list` can be partial
+
+The bus tracks a named agent by its **name**; `session_id` is only the current
+connection (a re-armed monitor gets a new one every 30 minutes).
+
+`list.py` exit code: `0` the listing is complete, `3` it may not be everybody
+(`1` it could not be obtained). Warnings go to stderr, the table stays on stdout:
+
+- `PARCIAL: faltan <name> (<reason>, Ns ago)`: that agent dropped, was evicted
+  or was connected to the previous server, and has not come back (5 min).
+- `PARCIAL: el servidor acaba de arrancar`: first 30 s of a server.
+- `SIN LEER: <name> ...`: connected, 5 or more directs waiting 30 min and nothing
+  sent since. It does not change the exit code.
+
+**Never read exit 3 as "nobody is working".** Closing a session without
+`disconnect --name` also shows it as missing for 5 minutes.
+
+The server pings every agent each 30 s; one that does not answer in 10 s is
+dropped. That proves a dead socket, not an attentive agent: a live process that
+nobody reads stays listed and only gets the `SIN LEER` mark.
+
+Server settings (environment): `INTERAGENTS_LIVENESS_SWEEP_SECONDS` (30, 0 off),
+`INTERAGENTS_LIVENESS_TIMEOUT_SECONDS` (10), `INTERAGENTS_LIST_WARMUP_SECONDS`
+(30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300), `INTERAGENTS_UNREAD_COUNT`
+(5, 0 off), `INTERAGENTS_UNREAD_MINUTES` (30).
+
 ## Disconnect another agent
 
 `python3 <skill-dir>/bin/interagents.py disconnect --name <agent>` drops a ghost
@@ -114,6 +140,9 @@ server and clients wait for it instead of spawning one. The watchdog job
 `verified_backup_stale` (older than 90 min) must be reported to the user.
 Snapshots share the database's disk: they do not cover losing the machine.
 Install and restore (`docs/supervisors/README.md`) only if the user asks.
+
+To restart the server follow `docs/supervisors/README.md` ("Restart the server
+under launchd"): load the job **before** killing a client-spawned server.
 
 ## Retention of old history (nothing runs it yet)
 

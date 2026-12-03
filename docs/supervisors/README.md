@@ -38,6 +38,27 @@ arguments `--verify-every-seconds` (1800), `--stale-after-seconds` (5400) and
 a snapshot fails or the verified one is stale; events are in
 `~/.olimpus/interagents/watchdog.log`.
 
+### Restart the server under launchd
+
+Only processes started from current code defer to launchd. Order matters:
+
+1. Update the checkout, then restart **every** interagents process older than
+   that: listeners, and `adapters/codex/monitor.py` (not a `client.py`).
+   `ps -axo pid,lstart,command | grep interagents` shows start times. Run them
+   from the checkout or a symlink to it, never from a plugin cache copy: it must
+   have `bin/launchd.py`.
+2. **Load the job first** (`launchctl bootstrap ...`). It fails with "Address
+   already in use" while a client-spawned server holds the port; that is
+   harmless, and current clients now defer.
+3. Then kill that client-spawned server. launchd takes the port on its next try.
+4. Verify: the pid in `lsof -nP -iTCP:9474 -sTCP:LISTEN` is the job's `pid` in
+   `launchctl print gui/$(id -u)/local.olimpus.interagents.server`.
+5. A listener that reconnected in the gap may have exited with `server identity
+   check failed`: re-arm it.
+
+Never `bootout` the job and then stop the server: with the job unloaded even
+current clients spawn one, and they win the port.
+
 ### Snapshots: what they cover
 
 Each pass clones the database, its WAL and shared-memory file while holding the

@@ -62,8 +62,39 @@ class PurgeReport:
     took_ms: int = 0
 
 
+@dataclass(frozen=True)
+class LifecycleEvent:
+    """An agent's connection changed. `kind` is connected, reconnected (the name
+    was already known) or left; `reason` is set for left."""
+
+    kind: str
+    name: str
+    session_id: str
+    at: str
+    reason: str = ""
+
+
+class LifecycleObserver(Protocol):
+    """Told about every agent that comes or goes. In-process only: it runs on the
+    server's loop, so it must be quick and may not start processes."""
+
+    def on_lifecycle(self, event: LifecycleEvent) -> None: ...
+
+
 class MessageStore(Protocol):
     def close(self) -> None: ...
+
+    def agent_joined(self, *, name: str, label: str, session_id: str, at: str) -> bool: ...
+
+    def agent_left(self, *, name: str, session_id: str, at: str, reason: str) -> bool: ...
+
+    def agent_spoke(self, *, name: str, at: str) -> None: ...
+
+    def close_orphaned_agents(self, *, at: str, reason: str) -> int: ...
+
+    def departed_agents(self, *, since: str) -> list[Mapping[str, object]]: ...
+
+    def unanswered_for_agent(self, *, name: str, now: str) -> tuple[int, str | None]: ...
 
     def mark_stale_sessions(self, *, checked_at: str, grace_seconds: float) -> int: ...
 

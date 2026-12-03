@@ -315,6 +315,32 @@ Rare on modern macOS / Linux / WSL2, but if the venv module is missing
 - **Install the venv package** via the system package manager (e.g.
   `apt install python3-venv` on Debian/Ubuntu).
 
+## Identity is the name, and `list` can be partial
+
+The bus tracks a named agent by its **name**; `session_id` is only the current
+connection (a re-armed monitor gets a new one every 30 minutes).
+
+`list.py` exit code: `0` the listing is complete, `3` it may not be everybody
+(`1` it could not be obtained). Warnings go to stderr, the table stays on stdout:
+
+- `PARCIAL: faltan <name> (<reason>, Ns ago)`: that agent dropped, was evicted
+  or was connected to the previous server, and has not come back (5 min).
+- `PARCIAL: el servidor acaba de arrancar`: first 30 s of a server.
+- `SIN LEER: <name> ...`: connected, 5 or more directs waiting 30 min and nothing
+  sent since. It does not change the exit code.
+
+**Never read exit 3 as "nobody is working".** Closing a session without
+`disconnect --name` also shows it as missing for 5 minutes.
+
+The server pings every agent each 30 s; one that does not answer in 10 s is
+dropped. That proves a dead socket, not an attentive agent: a live process that
+nobody reads stays listed and only gets the `SIN LEER` mark.
+
+Server settings (environment): `INTERAGENTS_LIVENESS_SWEEP_SECONDS` (30, 0 off),
+`INTERAGENTS_LIVENESS_TIMEOUT_SECONDS` (10), `INTERAGENTS_LIST_WARMUP_SECONDS`
+(30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300), `INTERAGENTS_UNREAD_COUNT`
+(5, 0 off), `INTERAGENTS_UNREAD_MINUTES` (30).
+
 ## list / send / broadcast — bash CLIs
 
 ```
@@ -476,6 +502,9 @@ verified one are kept.
 
 Install, configure and restore: `docs/supervisors/README.md` in the repo.
 Installing jobs or restoring is the user's call: never do it on your own.
+
+To restart the server follow `docs/supervisors/README.md` ("Restart the server
+under launchd"): load the job **before** killing a client-spawned server.
 
 ## retention — old history (nothing runs it yet)
 
