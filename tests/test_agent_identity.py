@@ -120,6 +120,25 @@ class TestRoster:
         assert [m.name for m in roster.report(STARTED + age).missing] == missed
         assert [m.name for m in roster.report(STARTED + GRACE).missing] == ["kanon"]
 
+    @pytest.mark.parametrize("grace, used, clamped", [
+        (WINDOW - 1, WINDOW - 1, False),
+        (WINDOW, WINDOW / 2, True),
+        (10 * WINDOW, WINDOW / 2, True),
+        (float("inf"), WINDOW / 2, True),
+    ])
+    def test_no_grace_can_keep_a_stopped_agent_from_ever_being_reported(
+        self, grace, used, clamped,
+    ):
+        roster = presence.Roster(
+            started=0.0, warmup_seconds=0, window_seconds=WINDOW, grace_seconds=grace,
+        )
+        roster.left("kanon", presence.STOPPED, STARTED)
+
+        report = roster.report(STARTED + used)
+
+        assert (roster.grace_seconds, roster.grace_clamped) == (used, clamped)
+        assert [m.name for m in report.missing] == ["kanon"]
+
     @pytest.mark.parametrize("reason", [presence.DISCONNECTED, presence.RENAMED])
     def test_a_deliberate_departure_is_not_missed_and_clears_an_earlier_drop(self, reason):
         roster = presence.Roster(started=0.0, warmup_seconds=0, window_seconds=WINDOW)
@@ -440,6 +459,26 @@ class TestPartialListing:
         await milk.close()
 
         assert (listing["partial"], listing["warming_up"], listing["missing"]) == (True, True, [])
+
+
+class TestRosterSettings:
+    @pytest.mark.parametrize("window, grace, warning", [
+        ("300", "600", "INTERAGENTS_REARM_GRACE_SECONDS does not fit inside the 300s "
+                       "missing window; using 150s"),
+        ("0", "120", "INTERAGENTS_MISSING_WINDOW_SECONDS is 0: no agent is ever "
+                     "reported missing"),
+        ("300", "120", None),
+    ])
+    def test_a_setting_that_would_hide_agents_is_said_out_loud(
+        self, tmp_data_dir, monkeypatch, caplog, window, grace, warning,
+    ):
+        monkeypatch.setenv("INTERAGENTS_MISSING_WINDOW_SECONDS", window)
+        monkeypatch.setenv("INTERAGENTS_REARM_GRACE_SECONDS", grace)
+
+        with caplog.at_level(logging.WARNING, logger="interagents.server"):
+            Server()
+
+        assert [r.getMessage() for r in caplog.records] == ([warning] if warning else [])
 
 
 class TestAbandonedSockets:

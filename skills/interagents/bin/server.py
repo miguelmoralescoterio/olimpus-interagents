@@ -162,12 +162,23 @@ class Server:
                 "INTERAGENTS_REARM_GRACE_SECONDS", default=DEFAULT_REARM_GRACE_SECONDS,
             ),
         )
+        self._warn_about_the_roster()
         # Off by default: purging is a fase-de-produccion concern, not a
         # blocker for local dev. Operators opt in explicitly per deployment.
         self._retention_days = self._env_float(
             "INTERAGENTS_RETENTION_DAYS",
             default=0,
         )
+
+    def _warn_about_the_roster(self) -> None:
+        """Settings that would make `list` quieter than it looks must be heard."""
+        if self._roster.window_seconds <= 0:
+            log.warning("INTERAGENTS_MISSING_WINDOW_SECONDS is 0: no agent is ever "
+                        "reported missing")
+        elif self._roster.grace_clamped:
+            log.warning("INTERAGENTS_REARM_GRACE_SECONDS does not fit inside the "
+                        "%.0fs missing window; using %.0fs",
+                        self._roster.window_seconds, self._roster.grace_seconds)
 
     async def serve(self) -> None:
         shared.secure_dir(shared.data_dir())

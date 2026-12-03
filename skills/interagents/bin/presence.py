@@ -43,7 +43,9 @@ class Report:
 class Roster:
     """Names expected back that left within the last `window_seconds`.
 
-    One that said goodbye counts only once `grace_seconds` have passed.
+    One that said goodbye counts only once `grace_seconds` have passed. A grace
+    that does not fit inside the window would forget the name before ever
+    reporting it, so it is cut to half the window (`grace_clamped`).
 
     Right after the server starts (`warmup_seconds`) nobody can tell who is
     still on the way back, so the listing is partial regardless of names.
@@ -57,7 +59,8 @@ class Roster:
         self.started = started
         self.warmup_seconds = warmup_seconds
         self.window_seconds = window_seconds
-        self.grace_seconds = grace_seconds
+        self.grace_clamped = grace_seconds >= window_seconds > 0
+        self.grace_seconds = window_seconds / 2 if grace_seconds >= window_seconds else grace_seconds
         self._gone: dict[str, tuple[float, str]] = {}
 
     def joined(self, name: str) -> None:

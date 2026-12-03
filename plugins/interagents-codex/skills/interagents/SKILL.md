@@ -119,8 +119,9 @@ nobody reads stays listed and only gets the `SIN LEER` mark.
 Server settings (environment): `INTERAGENTS_LIVENESS_SWEEP_SECONDS` (30, 0 off),
 `INTERAGENTS_LIVENESS_TIMEOUT_SECONDS` (10), `INTERAGENTS_LIST_WARMUP_SECONDS`
 (30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300),
-`INTERAGENTS_REARM_GRACE_SECONDS` (120; keep it below the window or `stopped` is
-never reported), `INTERAGENTS_UNREAD_COUNT`
+`INTERAGENTS_REARM_GRACE_SECONDS` (120; if it is not below the window the server
+uses half the window and logs it; a window of 0 reports nobody, and is logged
+too), `INTERAGENTS_UNREAD_COUNT`
 (5, 0 off), `INTERAGENTS_UNREAD_MINUTES` (30).
 
 ## Disconnect another agent
