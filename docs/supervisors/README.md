@@ -44,6 +44,8 @@ Each pass clones the database, its WAL and shared-memory file while holding the
 write lock (an APFS copy-on-write clone: milliseconds; elsewhere a full copy).
 The newest one is checked with `quick_check` every 30 min and marked `.ok`; the
 check runs on the clone, never on the live database.
+A snapshot that passes is switched out of WAL mode, so it is one self-contained
+file. Tested with SQLite 3.47.1 (the bus runtime) and 3.53.
 
 - Covered: corruption or accidental deletion of the database, back to the last
   verified snapshot.

@@ -135,8 +135,20 @@ def test_only_the_composition_root_may_import_the_storage_adapter(clean_tree):
 
     assert gate.check(clean_tree) == []
     assert gate.RESTRICTED_MODULES == {
-        "snapshots": frozenset({"bootstrap"}), "storage": frozenset({"bootstrap"}),
+        "launchd": frozenset({"spawn"}),
+        "snapshots": frozenset({"bootstrap"}),
+        "storage": frozenset({"bootstrap"}),
     }
+
+
+@pytest.mark.parametrize("module", ["client", "server", "watchdog"])
+def test_only_the_spawn_arbitration_may_ask_launchd(clean_tree, module):
+    _core(clean_tree, "spawn", "from bin import launchd\n")
+    _core(clean_tree, module, "from bin import launchd\n")
+
+    assert gate.check(clean_tree) == [
+        f"{module}: adapter 'launchd' is only reachable through spawn"
+    ]
 
 
 @pytest.mark.parametrize("module", ["drain", "mcp_stdio", "state"])

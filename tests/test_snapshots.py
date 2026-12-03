@@ -143,8 +143,9 @@ class TestVerify:
 
         assert store.verify(name) is True
         assert store.is_verified(name) is True
-        # Restoring a verified snapshot means copying this one file.
-        assert not (store.directory / f"{name}-wal").exists()
+        # Restoring a verified snapshot means copying this one file: it is no longer
+        # in WAL mode (header read and write versions) and holds everything alone.
+        assert (store.directory / name).read_bytes()[18:20] == b"\x01\x01"
         alone = store.directory.parent / "restored.sqlite3"
         shutil.copyfile(store.directory / name, alone)
         assert _message_ids(alone) == [MESSAGE_ID]
@@ -162,12 +163,25 @@ class TestVerify:
         path = store.directory / "s1.sqlite3"
         conn = sqlite3.connect(str(path))
         conn.execute("create table messages(id text)")
-        conn.execute("insert into messages values (null)")
+        conn.executemany("insert into messages values (?)", [("x" * 200,) for _ in range(500)])
         conn.commit()
-        # A stored row now breaks the schema: it opens, and the check fails.
-        conn.execute("pragma writable_schema = on")
-        conn.execute("update sqlite_master set sql = "
-                     "'create table messages(id text not null)' where name = 'messages'")
+        page = conn.execute("pragma page_size").fetchone()[0]
+        conn.close()
+        # Garbage over a data page: the schema still reads, the check does not pass.
+        data = bytearray(path.read_bytes())
+        data[2 * page:3 * page] = b"\xff" * page
+        path.write_bytes(bytes(data))
+
+        assert store.verify("s1.sqlite3") is False
+        assert store.is_verified("s1.sqlite3") is False
+
+    def test_a_readable_database_the_check_rejects_is_not_marked_good(self, store):
+        store.directory.mkdir()
+        conn = sqlite3.connect(str(store.directory / "s1.sqlite3"))
+        # The check answers instead of raising: its verdict has to be read.
+        conn.execute("create table messages(id text check (id <> 'bad'))")
+        conn.execute("pragma ignore_check_constraints = on")
+        conn.execute("insert into messages values ('bad')")
         conn.commit()
         conn.close()
 

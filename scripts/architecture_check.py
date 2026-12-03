@@ -4,7 +4,8 @@ Rules:
 - core modules only import core modules from a strictly lower layer, which
   also rules out import cycles; every core module must be assigned a layer;
 - the core never imports an agent adapter;
-- the storage adapter is imported only by the composition root (`bootstrap`);
+- the storage and snapshot adapters are imported only by the composition root
+  (`bootstrap`), and `launchd` only by `spawn`;
   the server and the CLIs (drain, state, mcp_stdio) reach it through the port;
 - persistence libraries are reachable only through their owning module;
 - the Codex plugin bundle links to the core runtime instead of copying it, so
@@ -53,9 +54,11 @@ RESTRICTED_LIBRARIES = {
     "sqlite3": frozenset({"snapshots", "storage"}),
     "websockets": frozenset({"client", "disconnect", "list", "send", "server", "watchdog"}),
 }
-# Adapters are reached only through the composition root. The server, the CLIs
-# and the ports get a `MessageStore` from `bootstrap`; none imports an adapter.
+# Adapters are reached only through their listed importers. The server, the CLIs
+# and the ports get a `MessageStore` from `bootstrap`; none imports it. `launchd`
+# runs `launchctl`, and only the spawn arbitration may ask it.
 RESTRICTED_MODULES = {
+    "launchd": frozenset({"spawn"}),
     "snapshots": frozenset({"bootstrap"}),
     "storage": frozenset({"bootstrap"}),
 }
@@ -102,7 +105,8 @@ def import_violation(module: str, name: str) -> str | None:
     target = _core_target(parts)
     owners = RESTRICTED_MODULES.get(target or "")
     if owners is not None and module not in owners:
-        return f"{module}: adapter '{target}' is only reachable through the composition root"
+        through = "the composition root" if owners == {"bootstrap"} else ", ".join(sorted(owners))
+        return f"{module}: adapter '{target}' is only reachable through {through}"
     return _layer_violation(module, target) if target else None
 
 

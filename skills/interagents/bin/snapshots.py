@@ -35,15 +35,20 @@ def _clone_file(source: Path, target: Path) -> None:
 
 
 def _healthy(path: Path) -> bool:
+    """Check the snapshot and leave it as one self-contained file.
+
+    Whether closing a WAL database folds the WAL in and removes it depends on the
+    SQLite build, so a sound snapshot is switched out of WAL mode explicitly.
+    """
     conn = sqlite3.connect(str(path))
     try:
-        # An empty or truncated-to-nothing file also passes quick_check, so the
-        # bus's own table has to be there.
-        if conn.execute("pragma quick_check").fetchone()[0] != "ok":
-            return False
-        return conn.execute(
+        verdict = conn.execute("pragma quick_check").fetchone()[0]
+        # An empty file also passes quick_check, so the bus's own table has to be there.
+        has_messages = conn.execute(
             "select 1 from sqlite_master where type = 'table' and name = 'messages'",
         ).fetchone() is not None
+        return (verdict == "ok" and has_messages
+                and conn.execute("pragma journal_mode = delete").fetchone()[0] == "delete")
     finally:
         conn.close()
 
