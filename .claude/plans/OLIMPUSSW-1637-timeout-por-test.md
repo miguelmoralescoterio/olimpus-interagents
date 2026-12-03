@@ -22,7 +22,7 @@ como mutación muerta. Rama fix/OLIMPUSSW-1637-timeout-por-test desde 4f5b78d.
 - [x] AC4: mutación colgada no cuenta como kill; TimeoutError/CancelledError rechazados.
 ### T003: validación y entrega
 - **Estado:** En progreso | **Prioridad:** Alta
-- [ ] Poetry, test-fast, suite completa, arquitectura y bundle consistentes.
+- [x] Poetry, test-fast, suites sin cobertura en ambas SQLite, arquitectura y bundle consistentes.
 - [ ] Evidencia con exit real, PR hacia develop, SHA comunicado a milk.
 - [ ] Gate del manager y merge confirmados antes de cierre definitivo.
 
@@ -31,6 +31,7 @@ Implementación en curso; gate del manager pendiente.
 
 ## Checkpoint
 - Global120s/outlier300s acordados con milk; positivos5passed y cuelgue real rechazado por gate.
-- Suite3.51.0:1250passed. Coverage3.47.1 expuso readline bloqueante; exit2 tras SIGINT.
+- Suite3.51.0:1250passed; suite3.47.1 sin cobertura:1250passed/162.83s.
+- Coverage3.47.1 expuso readline bloqueante; exit2 tras SIGINT.
 - Gate independiente delegado a milk; logs en /tmp/luffy-codex-1637 y análisis versionado.
 - La implementación no se marca mergeada; PR/gate pendientes.

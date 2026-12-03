@@ -34,6 +34,7 @@ Los comandos se redirigieron a archivo; se guardó `$?` antes de leer el log.
 | `make architecture-check` | exit 0, architecture OK; incluye symlinks del bundle |
 | `make test-fast` (3.51.0) | exit 0, 1222 passed / 28 deselected, 85.83 s |
 | `make test` (3.51.0) | exit 0, 1250 passed, 146.59 s |
+| `/tmp/luffy-codex-1637/venv347/bin/pytest -q` (3.47.1, sin cobertura) | exit 0, 1250 passed, 162.83 s |
 | `pytest -q tests/test_timeout_policy.py` (3.51.0, versión final) | exit 0, 5 passed, 11.91 s |
 | `pytest -q --cov --cov-report=xml:... --cov-report=term` (3.47.1) | exit 2: 1 failed / 432 passed; interrupción explícita tras observar fallo |
 
