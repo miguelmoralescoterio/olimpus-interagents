@@ -5,6 +5,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+- `catch_up_direct` (OLIMPUSSW-1586, PR10): reconnecting no longer copies
+  delivery rows to the new `session_id`. The replay reads by agent name, and a
+  session gets its delivery row only once it receives the message. On start the
+  server backfills `inbox` for owed messages stored before it existed
+  (idempotent, additive; rollback = run the previous build).
+
 ### Added
 - Durable `events` table and `bin/events.py` (OLIMPUSSW-1586, PR5): server start
   and stop, agents coming and going, queued, unstored and undelivered messages,

@@ -341,71 +341,78 @@ class TestPendingInbox:
         assert store.pending_inbox(session_id="nobody", name="", now=NOW) == []
 
 
+def _owed(store, session_id):
+    return [r["id"] for r in store.pending_replay_for_agent(
+        name="luffy", session_id=session_id, now=NOW, since=WINDOW_START,
+    )]
+
+
 class TestReceivedQueuedIsNotPushedAgain:
     """Failure 6: a `queued` message already delivered to a non-Claude listener
-    was re-attached and pushed again by every new session."""
+    was pushed again to every new session."""
 
-    def test_a_queued_message_some_session_received_is_not_reattached(self, store):
+    def test_a_queued_message_some_session_received_is_not_owed(self, store):
         _session(store, "luffy-1", "luffy")
         _direct(store, "q1", session="luffy-1", kind="queued")
         store.mark_delivered(message_id="q1", session_id="luffy-1", delivered_at=T1)
 
-        attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
+        assert (_owed(store, "luffy-1"), _owed(store, "luffy-2")) == ([], [])
 
-        assert attached == 0
-        assert store.pending_replay_for_session(session_id="luffy-2", now=NOW) == []
+    @pytest.mark.parametrize("state", ["delivered", "read"])
+    def test_a_receipt_an_older_build_left_unstamped_in_the_inbox_still_counts(
+        self, store, state,
+    ):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+        store.connection.execute("update message_deliveries set delivery_state = ?", (state,))
+        store.connection.execute(
+            "insert into message_deliveries (message_id, session_id, delivery_state, disposition)"
+            " values ('q1', 'luffy-0', 'pending', 'none')"
+        )
 
-    def test_a_queued_message_nobody_received_is_still_reattached_and_replayed(self, store):
+        assert (_inbox_row(store, "q1")["delivered_at"], _owed(store, "luffy-2")) == (None, [])
+
+    def test_a_queued_message_nobody_received_is_owed_to_the_next_session(self, store):
         _session(store, "luffy-1", "luffy")
         _direct(store, "q1", session="luffy-1", kind="queued")
 
-        attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
+        assert _owed(store, "luffy-2") == ["q1"]
+        assert _delivery(store, "q1", "luffy-2") is None
 
-        assert attached == 1
-        owed = store.pending_replay_for_session(session_id="luffy-2", now=NOW)
-        assert [row["id"] for row in owed] == ["q1"]
-
-    def test_a_queued_message_in_the_old_session_replay_is_dropped_once_received(self, store):
-        _direct(store, "q1", session="luffy-1", kind="queued")
-        assert [r["id"] for r in store.pending_replay_for_session(
-            session_id="luffy-1", now=NOW)] == ["q1"]
-
-        store.mark_delivered(message_id="q1", session_id="luffy-1", delivered_at=T1)
-
-        assert store.pending_replay_for_session(session_id="luffy-1", now=NOW) == []
-
-    def test_a_queued_message_received_by_a_sibling_session_is_not_replayed(self, store):
-        _direct(store, "q1", session="luffy-1", kind="queued")
-        store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
-        store.mark_delivered(message_id="q1", session_id="luffy-1", delivered_at=T1)
-
-        assert store.pending_replay_for_session(session_id="luffy-2", now=NOW) == []
-
-    def test_a_push_that_was_never_acknowledged_stays_owed(self, store):
+    def test_a_new_session_gets_its_delivery_only_by_receiving(self, store):
         _session(store, "luffy-1", "luffy")
         _direct(store, "q1", session="luffy-1", kind="queued")
+        _session(store, "luffy-2", "luffy")
 
-        attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
-
-        assert (attached, _delivery(store, "q1", "luffy-1")) == (1, ("pending", None))
-
-    def test_a_queued_message_a_sibling_session_received_is_not_reattached_to_a_third(self, store):
-        _direct(store, "q1", session="luffy-1", kind="queued")
-        assert store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START) == 1
         store.mark_delivered(message_id="q1", session_id="luffy-2", delivered_at=T1)
 
-        attached = store.catch_up_direct(session_id="luffy-3", name="luffy", since=WINDOW_START)
+        assert _delivery(store, "q1", "luffy-2") == ("delivered", T1)
+        assert _owed(store, "luffy-3") == []
 
-        assert attached == 0
-        assert _delivery(store, "q1", "luffy-3") is None
+    @pytest.mark.parametrize("closed_by, owed", [("luffy-1", []), ("luffy-2", ["q1"])])
+    def test_a_delivery_the_session_already_closed_is_not_pushed_to_it_again(
+        self, store, closed_by, owed,
+    ):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+        store.connection.execute(
+            "insert into message_deliveries (message_id, session_id, delivery_state, disposition)"
+            " values ('q1', 'luffy-2', 'pending', 'none')"
+        )
+        store.connection.execute(
+            "update message_deliveries set delivery_state = 'failed' where session_id = ?",
+            (closed_by,),
+        )
 
-    def test_a_failed_delivery_is_not_reattached(self, store):
+        assert _owed(store, "luffy-1") == owed
+
+    def test_a_message_whose_every_delivery_failed_is_not_owed(self, store):
         _direct(store, "q1", session="luffy-1", kind="queued")
         store.connection.execute(
             "update message_deliveries set delivery_state = 'failed' where message_id = 'q1'"
         )
 
-        attached = store.catch_up_direct(session_id="luffy-2", name="luffy", since=WINDOW_START)
+        assert _owed(store, "luffy-2") == []
 
-        assert attached == 0
-        assert _delivery(store, "q1", "luffy-2") is None
+    def test_no_name_is_owed_nothing(self, store):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+
+        assert store.pending_replay_for_agent(name="", session_id="luffy-1", now=NOW) == []

@@ -60,11 +60,11 @@ class TestAdapterConformance:
     def test_the_port_lists_the_methods_the_server_needs(self):
         assert PORT_METHODS == [
             "ack_delivery", "agent_joined", "agent_left", "agent_spoke",
-            "apply_reply_disposition", "catch_up_broadcasts", "catch_up_direct", "close",
+            "apply_reply_disposition", "backfill_inbox", "catch_up_broadcasts", "close",
             "close_orphaned_agents", "departed_agents", "expire_undelivered", "export_state",
             "get_message", "inbox_for_name", "latest_session_for_name", "mark_delivered",
             "mark_disposition", "mark_read", "mark_session_disconnected", "mark_stale_sessions",
-            "pending_inbox", "pending_replay_for_session", "purge_expired", "purge_older_than",
+            "pending_inbox", "pending_replay_for_agent", "purge_expired", "purge_older_than",
             "recent_events", "record_event", "retention_settings", "store_message",
             "touch_session", "unanswered_for_agent", "upsert_session",
         ]
@@ -85,13 +85,13 @@ class TestStoreContract:
         _session(store, "luffy-old", "luffy")
         _direct(store, "m1")
 
-        owed = store.pending_replay_for_session(session_id="luffy-old", now=NOW)
+        owed = store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW)
         assert [row["id"] for row in owed] == ["m1"]
         assert type(owed[0]) is dict
         assert owed[0]["text"] == "text m1"
         assert owed[0]["from_name"] == "milk"
         assert store.mark_delivered(message_id="m1", session_id="luffy-old", delivered_at=NOW) is True
-        assert store.pending_replay_for_session(session_id="luffy-old", now=NOW) == []
+        assert store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW) == []
 
     def test_marking_a_delivery_that_does_not_exist_reports_false(self, store):
         assert store.mark_delivered(message_id="ghost", session_id="nobody", delivered_at=NOW) is False
@@ -102,7 +102,7 @@ class TestStoreContract:
         _direct(store, "m1")
 
         assert store.mark_read(message_id="m1", session_id="luffy-old", read_at=NOW) is True
-        assert store.pending_replay_for_session(session_id="luffy-old", now=NOW) == []
+        assert store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW) == []
 
     def test_limit_and_since_bound_the_replay(self, store):
         _session(store, "luffy-old", "luffy")
@@ -110,8 +110,8 @@ class TestStoreContract:
         _direct(store, "a", created_at=EARLIER)
         _direct(store, "b", created_at=NOW)
 
-        bounded = store.pending_replay_for_session(session_id="luffy-old", now=NOW, since=EARLIER)
-        limited = store.pending_replay_for_session(session_id="luffy-old", now=NOW, limit=1)
+        bounded = store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW, since=EARLIER)
+        limited = store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW, limit=1)
 
         assert [row["id"] for row in bounded] == ["a", "b"]
         assert [row["id"] for row in limited] == ["old"]
@@ -123,15 +123,15 @@ class TestStoreContract:
         assert store.latest_session_for_name(name="luffy") == "luffy-2"
         assert store.latest_session_for_name(name="zoro") is None
 
-    def test_catch_up_direct_reattaches_a_message_to_the_new_session(self, store):
+    def test_a_message_is_owed_to_the_name_whichever_session_it_was_stored_for(self, store):
         _session(store, "luffy-old", "luffy")
         _direct(store, "m1")
         _session(store, "luffy-new", "luffy", at=NOW)
 
-        count = store.catch_up_direct(session_id="luffy-new", name="luffy", since=EARLIER)
+        owed = store.pending_replay_for_agent(
+            name="luffy", session_id="luffy-new", now=NOW, since=EARLIER,
+        )
 
-        assert count == 1
-        owed = store.pending_replay_for_session(session_id="luffy-new", now=NOW, since=EARLIER)
         assert [row["id"] for row in owed] == ["m1"]
 
     def test_catch_up_broadcasts_attaches_recent_broadcasts(self, store):
@@ -149,7 +149,7 @@ class TestStoreContract:
 
         assert store.expire_undelivered(now=NOW) == ["p1"]
         assert store.expire_undelivered(now=NOW) == []
-        assert store.pending_replay_for_session(session_id="luffy-old", now=NOW) == []
+        assert store.pending_replay_for_agent(name="luffy", session_id="luffy-old", now=NOW) == []
 
     def test_expire_undelivered_can_be_limited_to_one_name(self, store):
         _session(store, "luffy-old", "luffy")
@@ -263,8 +263,8 @@ class RecordingStore:
     DEFAULTS = {
         "mark_stale_sessions": 0, "purge_expired": {"deliveries": 0, "messages": 0},
         "expire_undelivered": [], "touch_session": True, "catch_up_broadcasts": 0,
-        "catch_up_direct": 0, "latest_session_for_name": None,
-        "pending_replay_for_session": [], "mark_delivered": True, "mark_read": True,
+        "backfill_inbox": 0, "latest_session_for_name": None,
+        "pending_replay_for_agent": [], "mark_delivered": True, "mark_read": True,
         "apply_reply_disposition": None,
     }
 

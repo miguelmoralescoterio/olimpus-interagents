@@ -111,11 +111,12 @@ INTERAGENTS_BROADCAST_CATCHUP_SECONDS=300 \
   python3 skills/interagents/bin/interagents.py connect --name codex-main --label codex
 ```
 
-Direct-message catch-up runs automatically on every reconnect (no flag): each
-`Client` process gets a fresh `session_id`, so a still-pending direct message
-addressed to the old one would otherwise become permanently undrainable. On
-connect, the server re-attaches any pending/delivered direct deliveries for
-that agent name to the new session_id.
+A reconnecting agent is replayed what is still owed to its **name**, whichever
+`session_id` the message was stored against (every client process gets a new
+one): queued messages of any age, and other directs inside
+`INTERAGENTS_DIRECT_CATCHUP_SECONDS` (24 h; 0 removes the limit) that nobody
+received. On start the server files under their recipient's name the owed
+messages that predate that by-name index.
 
 Optional `launchd` and `systemd --user` supervisor examples live in
 `docs/supervisors/`.
