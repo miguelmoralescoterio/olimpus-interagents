@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from bin import shared
+from tests.childio import read_line
 
 REPO = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO / "skills" / "interagents" / "bin"
@@ -108,7 +109,7 @@ class TestSendHelper:
                             "--to", "beta", "--text", "hi from alpha")
             assert r.returncode == 0, f"stderr={r.stderr!r}"
             time.sleep(0.5)
-            output = listener_b.stdout.readline()
+            output = read_line(listener_b)
             assert "hi from alpha" in output
             # `from` should be alpha (the listener for ppid_a), not the control's session_id
             assert 'from="alpha"' in output
@@ -331,8 +332,7 @@ class TestSendHelper:
                             "--all", "--text", "hello everyone")
             assert r.returncode == 0
             time.sleep(0.5)
-            # Reading non-blocking: the line should be in stdout buffer.
-            line_b = listener_b.stdout.readline()
+            line_b = read_line(listener_b)
             assert "hello everyone" in line_b
             assert 'from="alpha"' in line_b
         finally:

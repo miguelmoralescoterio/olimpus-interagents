@@ -17,6 +17,7 @@ import pytest
 import websockets
 
 from bin import shared, client as client_mod, spawn
+from tests.childio import read_line, wait_for_session
 
 REPO = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO / "skills" / "interagents" / "bin"
@@ -55,16 +56,6 @@ def _spawn_client(port, name, env_data_dir, ppid_override=None, extra_env=None):
         env=env,
         text=True,
     )
-
-
-def _read_until_nonempty(proc, timeout=5.0):
-    """Read lines from stdout until we get a non-empty one or timeout."""
-    end = time.time() + timeout
-    while time.time() < end:
-        line = proc.stdout.readline()
-        if line:
-            return line.strip()
-    return ""
 
 
 class TestFormatMsg:
@@ -411,8 +402,9 @@ class TestClientIntegration:
         proc_a = _spawn_client(free_port, "alpha", tmp_data_dir, ppid_override=10001)
         proc_b = _spawn_client(free_port, "beta", tmp_data_dir, ppid_override=10002)
         try:
-            # Give them a moment to connect.
-            time.sleep(1.5)
+            # Sending before beta is welcomed would lose the message for good.
+            wait_for_session(10001)
+            wait_for_session(10002)
             # Connect a control client to send a message from alpha to beta.
             async def _drive():
                 token = shared.ensure_token(shared.token_path())
@@ -439,7 +431,7 @@ class TestClientIntegration:
             asyncio.new_event_loop().run_until_complete(_drive())
 
             # Read beta's stdout for the interagents line
-            line = _read_until_nonempty(proc_b, timeout=5.0)
+            line = read_line(proc_b)
             assert "hi from test" in line
             assert 'from="' in line
         finally:

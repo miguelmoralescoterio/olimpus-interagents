@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Tests: the two-client exchange no longer hangs the suite (OLIMPUSSW-1638). It
+  sent before the recipient was connected, then blocked in a `readline()` whose
+  timeout was never checked. Reads of a listener now have an enforced deadline.
 - A listener survives a restart of the bus however long it takes
   (OLIMPUSSW-1634). Nobody listening, a listener it cannot verify and a cut
   handshake are retried with backoff instead of ending the monitor. The token
