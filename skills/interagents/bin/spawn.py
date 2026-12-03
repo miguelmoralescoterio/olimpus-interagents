@@ -13,6 +13,7 @@ from pathlib import Path
 from bin import launchd, shared
 
 _SERVER_PATH = Path(__file__).parent / "server.py"
+supervisor_owns = launchd.manages
 
 
 def is_server_up(host: str, port: int, timeout: float = 0.3) -> bool:
@@ -52,7 +53,7 @@ def ensure_server_running(
         log.info("ensure: already up")
         return True
 
-    if launchd.manages(host, port, shared.DEFAULT_PORT):
+    if supervisor_owns(host, port, shared.DEFAULT_PORT):
         # launchd restarts it; a second origin would only fight for the port.
         log.info("ensure: launchd owns the server; waiting instead of spawning")
         return wait_for_server(host, port, timeout=2.0)

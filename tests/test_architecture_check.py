@@ -134,7 +134,9 @@ def test_only_the_composition_root_may_import_the_storage_adapter(clean_tree):
     _core(clean_tree, "bootstrap", "from bin import storage\n")
 
     assert gate.check(clean_tree) == []
-    assert gate.RESTRICTED_MODULES == {"storage": frozenset({"bootstrap"})}
+    assert gate.RESTRICTED_MODULES == {
+        "snapshots": frozenset({"bootstrap"}), "storage": frozenset({"bootstrap"}),
+    }
 
 
 @pytest.mark.parametrize("module", ["drain", "mcp_stdio", "state"])

@@ -20,6 +20,8 @@ from bin.ports import SnapshotError, StoreConfigError
 from bin.server import Server
 
 SUPERVISORS = Path(__file__).resolve().parent.parent / "docs" / "supervisors"
+# Read before the suite replaces it.
+SUPERVISOR_AT_IMPORT = spawn.supervisor_owns
 POLICY = vigil.Policy(verify_every_s=1800, stale_after_s=5400, keep=3)
 UP = vigil.Probe(up=True, pid=100)
 DOWN = vigil.Probe(up=False)
@@ -240,10 +242,13 @@ class TestLaunchdOwnership:
 
 
 class TestClientsDoNotSpawnNextToLaunchd:
+    def test_ownership_is_asked_to_launchd(self):
+        assert SUPERVISOR_AT_IMPORT is launchd.manages
+
     @pytest.mark.parametrize("comes_up", [True, False])
     def test_it_waits_for_the_supervised_server(self, monkeypatch, free_port, comes_up):
         asked, spawned, waited = [], [], []
-        monkeypatch.setattr(spawn.launchd, "manages", lambda *a: asked.append(a) or True)
+        monkeypatch.setattr(spawn, "supervisor_owns", lambda *a: asked.append(a) or True)
         monkeypatch.setattr(spawn.subprocess, "Popen", lambda *a, **k: spawned.append(a))
         monkeypatch.setattr(
             spawn, "wait_for_server", lambda *a, **k: waited.append(a) or comes_up,
@@ -256,7 +261,6 @@ class TestClientsDoNotSpawnNextToLaunchd:
 
     def test_without_the_job_it_still_spawns(self, monkeypatch, tmp_data_dir, free_port):
         spawned = []
-        monkeypatch.setattr(spawn.launchd, "manages", lambda *a: False)
         monkeypatch.setattr(
             spawn.subprocess, "Popen",
             lambda command, **k: spawned.append(command) or SimpleNamespace(pid=1),
