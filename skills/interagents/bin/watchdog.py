@@ -45,12 +45,13 @@ def state_path() -> Path:
     return shared.data_dir() / "watchdog.state.json"
 
 
-async def _pong(host: str, port: int) -> None:
-    # A ping proves the event loop answers; an open port alone does not.
+async def _handshake(host: str, port: int) -> None:
+    # The upgrade needs the server's event loop to answer; an open port alone
+    # does not prove that. No token is sent.
     async with websockets.connect(
         f"ws://{host}:{port}/", open_timeout=PROBE_TIMEOUT_S, close_timeout=1.0,
-    ) as ws:
-        await asyncio.wait_for(await ws.ping(), timeout=PROBE_TIMEOUT_S)
+    ):
+        pass
 
 
 def _server_pid(host: str, port: int) -> int | None:
@@ -62,7 +63,7 @@ def _server_pid(host: str, port: int) -> int | None:
 
 def probe(host: str, port: int) -> vigil.Probe:
     try:
-        asyncio.run(_pong(host, port))
+        asyncio.run(_handshake(host, port))
     except (OSError, asyncio.TimeoutError, websockets.WebSocketException):
         return vigil.Probe(up=False)
     return vigil.Probe(up=True, pid=_server_pid(host, port))

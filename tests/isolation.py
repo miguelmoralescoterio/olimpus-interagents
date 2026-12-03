@@ -2,8 +2,12 @@
 
 The live bus keeps its token and database under the real user's home and
 listens on `LIVE_PORT`. `activate()` moves HOME and the data dir into a
-throwaway directory, refuses live-port sockets in this process, and refuses
-child processes that would reach the live state or port.
+throwaway directory, refuses live-port sockets in this process, refuses child
+processes that would reach the live state or port, and refuses to signal any
+process the suite did not start (a listener's `disconnect` kills by pid).
+
+The signal guard covers this process only: a child script is held by its
+isolated data dir, where no live listener is recorded.
 """
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ import tempfile
 from functools import wraps
 from pathlib import Path
 from typing import Mapping, MutableMapping, Sequence
+
+import psutil
 
 LIVE_PORT = 9474
 DATA_DIR_VAR = "INTERAGENTS_DATA_DIR"
@@ -101,6 +107,41 @@ def guard_sockets(socket_cls: type) -> None:
         setattr(socket_cls, name, _guard_address(getattr(socket_cls, name)))
 
 
+SPAWNED: set[int] = set()
+
+
+def _runs_isolated(pid: int) -> bool:
+    """Whether `pid` was started with a throwaway HOME (a daemonized grandchild)."""
+    try:
+        home = psutil.Process(pid).environ().get("HOME")
+    except psutil.NoSuchProcess:
+        return True  # nothing to hit; the signal call reports it itself
+    except (psutil.Error, OSError):
+        return False
+    return bool(home) and Path(home).resolve() != real_home()
+
+
+def require_safe_signal(pid: int, signum: int) -> None:
+    if signum == 0:
+        return
+    # Never the runner or its parent, whatever their environment says.
+    ours = pid > 0 and pid not in (os.getpid(), os.getppid())
+    if ours and (pid in SPAWNED or _runs_isolated(pid)):
+        return
+    raise IsolationError(f"signal {signum} to pid {pid}, which the suite did not start")
+
+
+def guard_signals(os_module) -> None:
+    original = os_module.kill
+
+    @wraps(original)
+    def guarded(pid, signum):
+        require_safe_signal(pid, signum)
+        return original(pid, signum)
+
+    os_module.kill = guarded
+
+
 def guard_subprocesses(popen_cls: type) -> None:
     original = popen_cls.__init__
 
@@ -110,6 +151,8 @@ def guard_subprocesses(popen_cls: type) -> None:
         require_isolated(os.environ if env is None else env)
         require_safe_command(args)
         original(self, args, *rest, **kwargs)
+        if getattr(self, "pid", None):
+            SPAWNED.add(self.pid)
 
     popen_cls.__init__ = guarded
 
@@ -141,4 +184,5 @@ def activate() -> Path:
     require_isolated(os.environ)
     guard_sockets(socket.socket)
     guard_subprocesses(subprocess.Popen)
+    guard_signals(os)
     return root

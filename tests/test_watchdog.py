@@ -249,7 +249,10 @@ class TestClientsDoNotSpawnNextToLaunchd:
     def test_it_waits_for_the_supervised_server(self, monkeypatch, free_port, comes_up):
         asked, spawned, waited = [], [], []
         monkeypatch.setattr(spawn, "supervisor_owns", lambda *a: asked.append(a) or True)
-        monkeypatch.setattr(spawn.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+        monkeypatch.setattr(
+            spawn.subprocess, "Popen",
+            lambda *a, **k: spawned.append(a) or SimpleNamespace(pid=1),
+        )
         monkeypatch.setattr(
             spawn, "wait_for_server", lambda *a, **k: waited.append(a) or comes_up,
         )
@@ -291,6 +294,7 @@ def _log():
 
 
 def _state():
+    assert watchdog.state_path().is_file(), "the pass left no state"
     return json.loads(watchdog.state_path().read_text())
 
 
@@ -314,6 +318,7 @@ class TestWatchdogCommand:
             closed_port = probe.getsockname()[1]
 
         assert await _watch(closed_port) == 1
+        assert await _watch(closed_port) == 1, "still down: the run keeps failing"
 
         assert _log()[-1]["event"] == "server_down"
         assert _state()["up"] is False
@@ -374,9 +379,9 @@ class TestWatchdogCommand:
         assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == [
             "server_down", "backup_failed"]
 
-    def test_keeping_no_snapshot_is_refused(self, capsys):
+    def test_keeping_no_snapshot_is_refused(self, capsys, tmp_data_dir, free_port):
         with pytest.raises(SystemExit) as stop:
-            watchdog.main(["--keep", "0"])
+            watchdog.main(["--port", str(free_port), "--keep", "0"])
 
         assert stop.value.code == 2
         assert "--keep must be at least 1" in capsys.readouterr().err

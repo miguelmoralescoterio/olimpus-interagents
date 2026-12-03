@@ -58,6 +58,9 @@ class SqliteSnapshots:
         if not self.source.is_file():
             raise SnapshotError("no database to snapshot")
         shared.secure_dir(self.directory)
+        # A pass killed midway never cleaned up after itself.
+        for leftover in self.directory.glob("*.partial*"):
+            leftover.unlink(missing_ok=True)
         name = f"{stamp}{SUFFIX}"
         partial = self.directory / f"{name}.partial"
         try:

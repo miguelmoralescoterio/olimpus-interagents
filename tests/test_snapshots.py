@@ -99,6 +99,15 @@ class TestTake:
 
         assert store.names() == []
 
+    def test_leftovers_of_a_killed_pass_are_removed(self, live, store):
+        store.directory.mkdir()
+        for suffix in ("", "-wal", "-shm"):
+            (store.directory / f"s0.sqlite3.partial{suffix}").write_bytes(b"half")
+
+        store.take("s1")
+
+        assert list(store.directory.glob("*.partial*")) == []
+
     def test_a_copy_that_breaks_midway_leaves_no_leftovers(self, live, store, monkeypatch):
         def copy_main_then_fail(source, target):
             if str(source).endswith("-wal"):
@@ -121,6 +130,7 @@ class TestTake:
 
         snapshots_mod._clone_file(source, target)
 
+        assert target.is_file(), "no copy was made"
         assert target.read_bytes() == b"content"
 
 
