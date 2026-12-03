@@ -92,6 +92,38 @@ Mark your own received messages so senders can see their real state:
 that is never acked expires and leaves a `failed`/`expired` trace rather than
 disappearing quietly.
 
+## Identity is the name, and `list` can be partial
+
+The bus tracks a named agent by its **name**; `session_id` is only the current
+connection (a re-armed monitor gets a new one every 30 minutes).
+
+`list.py` exit code: `0` the listing is complete, `3` it may not be everybody
+(`1` it could not be obtained). Warnings go to stderr, the table stays on stdout:
+
+- `PARCIAL: faltan <name> (<reason>, Ns ago)`: that agent has not come back.
+  `dropped`, `evicted` and `server_restart` show at once; `stopped` (the listener
+  got SIGTERM and said goodbye, as when a monitor expires) only after 120 s, so a
+  normal re-arm is silent. It stops showing 5 min after leaving.
+- `PARCIAL: el servidor acaba de arrancar`: first 30 s of a server.
+- `SIN LEER: <name> ...`: connected, 5 or more directs waiting 30 min and nothing
+  sent since. It does not change the exit code.
+
+**Never read exit 3 as "nobody is working".** During those 120 s an agent that
+stopped is not listed and not reported either. A session closed on purpose
+without `disconnect --name` shows as missing from minute 2 to 5.
+
+The server pings every agent each 30 s; one that does not answer in 10 s is
+dropped. That proves a dead socket, not an attentive agent: a live process that
+nobody reads stays listed and only gets the `SIN LEER` mark.
+
+Server settings (environment): `INTERAGENTS_LIVENESS_SWEEP_SECONDS` (30, 0 off),
+`INTERAGENTS_LIVENESS_TIMEOUT_SECONDS` (10), `INTERAGENTS_LIST_WARMUP_SECONDS`
+(30), `INTERAGENTS_MISSING_WINDOW_SECONDS` (300),
+`INTERAGENTS_REARM_GRACE_SECONDS` (120; if it is not below the window the server
+uses half the window and logs it; a window of 0 reports nobody, and is logged
+too), `INTERAGENTS_UNREAD_COUNT`
+(5, 0 off), `INTERAGENTS_UNREAD_MINUTES` (30).
+
 ## Disconnect another agent
 
 `python3 <skill-dir>/bin/interagents.py disconnect --name <agent>` drops a ghost
@@ -114,6 +146,9 @@ server and clients wait for it instead of spawning one. The watchdog job
 `verified_backup_stale` (older than 90 min) must be reported to the user.
 Snapshots share the database's disk: they do not cover losing the machine.
 Install and restore (`docs/supervisors/README.md`) only if the user asks.
+
+To restart the server follow `docs/supervisors/README.md` ("Restart the server
+under launchd"): load the job **before** killing a client-spawned server.
 
 ## Retention of old history (nothing runs it yet)
 

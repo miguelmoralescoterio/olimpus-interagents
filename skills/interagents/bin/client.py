@@ -184,6 +184,10 @@ def _read_existing_session_state(ppid: int) -> Optional[dict]:
         return None
 
 
+# How long a stopping listener waits to get its goodbye out.
+GOODBYE_TIMEOUT_S = 1.0
+
+
 class Client:
     def __init__(
         self,
@@ -416,8 +420,21 @@ class Client:
                     else:
                         if self.verbose:
                             _print_line(f"[interagents] {op}: {payload}")
+            except asyncio.CancelledError:
+                if self._stop.is_set():
+                    await self._say_goodbye(ws)
+                raise
             finally:
                 ping_task.cancel()
+
+    @staticmethod
+    async def _say_goodbye(ws) -> None:
+        """Tell the server this stop was asked for (SIGTERM: a monitor expiring
+        or being stopped), so it is not taken for a crash. Best effort."""
+        try:
+            await asyncio.wait_for(ws.send(json.dumps({"op": "bye"})), timeout=GOODBYE_TIMEOUT_S)
+        except (asyncio.TimeoutError, websockets.ConnectionClosed, OSError):
+            pass
 
     def _leave_the_bus(self, by) -> None:
         """Another session disconnected this one: stop, do not reconnect."""

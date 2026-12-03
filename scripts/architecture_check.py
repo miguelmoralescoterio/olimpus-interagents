@@ -27,6 +27,7 @@ LAYERS = {
     "__init__": 0,
     "auto_start": 0,
     "policy": 0,
+    "presence": 0,
     "ports": 0,
     "shared": 0,
     "discover": 1,

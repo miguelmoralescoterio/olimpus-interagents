@@ -25,7 +25,7 @@ import socket
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -38,8 +38,8 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, policy, shared
-from bin.ports import MessageStore, StoreConfigError
+from bin import bootstrap, policy, presence, shared
+from bin.ports import LifecycleEvent, LifecycleObserver, MessageStore, StoreConfigError
 
 log = logging.getLogger("interagents.server")
 
@@ -55,6 +55,20 @@ DEFAULT_PULSE_TTL_SECONDS = 3600
 # long to answer a ping; 0 turns the check off (the old behaviour).
 DEFAULT_ZOMBIE_PROBE_SECONDS = 3.0
 DEFAULT_EXPIRY_SWEEP_SECONDS = 300
+# Every connected agent is pinged this often; one that does not answer in time is
+# a socket with nobody behind it and leaves the roster. 0 turns the sweep off.
+DEFAULT_LIVENESS_SWEEP_SECONDS = 30.0
+DEFAULT_LIVENESS_TIMEOUT_SECONDS = 10.0
+# While this young, and while an agent that dropped is this recently gone, a
+# listing is declared partial.
+DEFAULT_LIST_WARMUP_SECONDS = 30.0
+DEFAULT_MISSING_WINDOW_SECONDS = 300.0
+# A listener that said goodbye has this long to be re-armed before it is missed.
+DEFAULT_REARM_GRACE_SECONDS = 120.0
+# A connected agent with this many directs waiting this long, and not one message
+# sent since, is marked: alive, but nobody seems to be reading. 0 turns it off.
+DEFAULT_UNREAD_COUNT = 5
+DEFAULT_UNREAD_MINUTES = 30.0
 # How long a peer being disconnected has to take the notice before it is closed.
 DISCONNECT_NOTICE_TIMEOUT_S = 2.0
 
@@ -75,6 +89,7 @@ class ClientState:
     container_title: str = ""
     capabilities: frozenset = frozenset()
     since: datetime = field(default_factory=lambda: datetime.now(tz=timezone.utc))
+    left_reason: str = presence.DROPPED
 
 
 class Server:
@@ -84,6 +99,7 @@ class Server:
         port: int = shared.DEFAULT_PORT,
         idle_shutdown_minutes: float = 10,
         sock: Optional[socket.socket] = None,
+        observers: Optional[tuple[LifecycleObserver, ...]] = None,
     ):
         self.host = host
         self.port = port
@@ -119,12 +135,50 @@ class Server:
             "INTERAGENTS_ZOMBIE_PROBE_SECONDS",
             default=DEFAULT_ZOMBIE_PROBE_SECONDS,
         )
+        self._liveness_sweep_seconds = self._env_float(
+            "INTERAGENTS_LIVENESS_SWEEP_SECONDS",
+            default=DEFAULT_LIVENESS_SWEEP_SECONDS,
+        )
+        self._liveness_timeout_seconds = self._env_float(
+            "INTERAGENTS_LIVENESS_TIMEOUT_SECONDS",
+            default=DEFAULT_LIVENESS_TIMEOUT_SECONDS,
+        )
+        self._unread_count = int(self._env_float(
+            "INTERAGENTS_UNREAD_COUNT", default=DEFAULT_UNREAD_COUNT,
+        ))
+        self._unread_seconds = 60 * self._env_float(
+            "INTERAGENTS_UNREAD_MINUTES", default=DEFAULT_UNREAD_MINUTES,
+        )
+        self._observers = bootstrap.lifecycle_observers() if observers is None else observers
+        self._roster = presence.Roster(
+            started=time.time(),
+            warmup_seconds=self._env_float(
+                "INTERAGENTS_LIST_WARMUP_SECONDS", default=DEFAULT_LIST_WARMUP_SECONDS,
+            ),
+            window_seconds=self._env_float(
+                "INTERAGENTS_MISSING_WINDOW_SECONDS", default=DEFAULT_MISSING_WINDOW_SECONDS,
+            ),
+            grace_seconds=self._env_float(
+                "INTERAGENTS_REARM_GRACE_SECONDS", default=DEFAULT_REARM_GRACE_SECONDS,
+            ),
+        )
+        self._warn_about_the_roster()
         # Off by default: purging is a fase-de-produccion concern, not a
         # blocker for local dev. Operators opt in explicitly per deployment.
         self._retention_days = self._env_float(
             "INTERAGENTS_RETENTION_DAYS",
             default=0,
         )
+
+    def _warn_about_the_roster(self) -> None:
+        """Settings that would make `list` quieter than it looks must be heard."""
+        if self._roster.window_seconds <= 0:
+            log.warning("INTERAGENTS_MISSING_WINDOW_SECONDS is 0: no agent is ever "
+                        "reported missing")
+        elif self._roster.grace_clamped:
+            log.warning("INTERAGENTS_REARM_GRACE_SECONDS does not fit inside the "
+                        "%.0fs missing window; using %.0fs",
+                        self._roster.window_seconds, self._roster.grace_seconds)
 
     async def serve(self) -> None:
         shared.secure_dir(shared.data_dir())
@@ -151,6 +205,8 @@ class Server:
         except Exception as e:
             log.warning("sqlite persistence disabled: %s", e)
             self._store = None
+
+        self._restore_roster()
 
         listen_sock = self._sock
         if listen_sock is None:
@@ -183,13 +239,16 @@ class Server:
         log.info("interagents server listening on %s", self.port)
 
         self._expire_undelivered()
+        self._roster.started = time.time()
         idle_task = asyncio.create_task(self._idle_shutdown_loop())
         sweep_task = asyncio.create_task(self._expiry_sweep_loop())
+        liveness_task = asyncio.create_task(self._liveness_sweep_loop())
         try:
             await self._stop.wait()
         finally:
             idle_task.cancel()
             sweep_task.cancel()
+            liveness_task.cancel()
             server.close()
             await server.wait_closed()
             if self._store is not None:
@@ -288,6 +347,97 @@ class Server:
             return
         if closed:
             log.info("expired %d undelivered message(s): %s", len(closed), ",".join(closed))
+
+    def _restore_roster(self) -> None:
+        """Whoever was connected to the previous server and has not come back is
+        missing from this one."""
+        if self._store is None:
+            return
+        now = datetime.now(tz=timezone.utc)
+        try:
+            self._store.close_orphaned_agents(
+                at=now.isoformat(), reason=presence.SERVER_RESTART,
+            )
+            since = now - timedelta(seconds=self._roster.window_seconds)
+            for row in self._store.departed_agents(since=since.isoformat()):
+                self._roster.left(
+                    row["name"], row["left_reason"],
+                    datetime.fromisoformat(row["left_at"]).timestamp(),
+                )
+        except Exception as e:
+            log.warning("sqlite roster restore failed: %s", e)
+
+    def _agent_joined(self, state: ClientState) -> None:
+        if state.role != shared.Role.AGENT or not state.name:
+            return
+        at = datetime.now(tz=timezone.utc).isoformat()
+        self._roster.joined(state.name)
+        known = False
+        if self._store is not None:
+            try:
+                known = self._store.agent_joined(
+                    name=state.name, label=state.label, session_id=state.session_id, at=at,
+                )
+            except Exception as e:
+                log.warning("sqlite agent persistence failed: %s", e)
+        self._emit(LifecycleEvent(
+            "reconnected" if known else "connected", state.name, state.session_id, at,
+        ))
+
+    def _agent_left(self, state: ClientState, reason: str) -> None:
+        if state.role != shared.Role.AGENT or not state.name:
+            return
+        at = datetime.now(tz=timezone.utc).isoformat()
+        self._roster.left(state.name, reason, time.time())
+        if self._store is not None:
+            try:
+                self._store.agent_left(
+                    name=state.name, session_id=state.session_id, at=at, reason=reason,
+                )
+            except Exception as e:
+                log.warning("sqlite agent persistence failed: %s", e)
+        self._emit(LifecycleEvent("left", state.name, state.session_id, at, reason))
+
+    def _emit(self, event: LifecycleEvent) -> None:
+        for observer in self._observers:
+            try:
+                observer.on_lifecycle(event)
+            except Exception as e:
+                log.warning("lifecycle observer failed on %s: %s", event.kind, e)
+
+    def _agent_spoke(self, msg: dict) -> None:
+        if self._store is None or not msg["from_name"]:
+            return
+        try:
+            self._store.agent_spoke(name=msg["from_name"], at=msg["ts"])
+        except Exception as e:
+            log.warning("sqlite agent persistence failed: %s", e)
+
+    async def _liveness_sweep_loop(self) -> None:
+        if self._liveness_sweep_seconds <= 0:
+            return
+        while not self._stop.is_set():
+            try:
+                await asyncio.sleep(self._liveness_sweep_seconds)
+            except asyncio.CancelledError:
+                return
+            await self._sweep_unresponsive()
+
+    async def _sweep_unresponsive(self) -> None:
+        """Drop the agents whose connection no longer answers.
+
+        This only proves that nobody is behind the socket. A live process that
+        nobody reads answers the ping and stays: evicting it would lose it
+        messages, so `list` marks it instead.
+        """
+        async with self._registry_lock:
+            agents = [c for c in self._registry.values() if c.role == shared.Role.AGENT]
+        silent = await asyncio.gather(
+            *(self._is_zombie(c, self._liveness_timeout_seconds) for c in agents)
+        )
+        for agent, dead in zip(agents, silent):
+            if dead:
+                await self._evict(agent, "unresponsive")
 
     async def _handler(self, ws: WebSocketServerProtocol) -> None:
         state: Optional[ClientState] = None
@@ -505,6 +655,7 @@ class Server:
         await self._broadcast_event({"op": "peer_joined", "session_id": sid, "name": name},
                                     exclude=sid)
         self._persist_session(state)
+        self._agent_joined(state)
         self._catch_up_broadcasts(state)
         if state.role == shared.Role.AGENT:
             self._expire_undelivered(state.name)
@@ -540,6 +691,7 @@ class Server:
             elif op == "disconnect_peer":
                 await self._handle_disconnect_peer(state, payload)
             elif op == "bye":
+                state.left_reason = presence.STOPPED
                 return
             elif op == "hello":
                 await self._send_error(state.ws, shared.ErrorCode.UNKNOWN_OP, "duplicate hello")
@@ -561,31 +713,41 @@ class Server:
              if c.role == shared.Role.AGENT and c.name == name and c.session_id != sid),
             None,
         ) if name else None
-        if holder is None or not await self._is_zombie(holder):
+        if holder is None or self._zombie_probe_seconds <= 0:
             return
+        if await self._is_zombie(holder):
+            await self._evict(holder, "name reclaimed")
+
+    async def _evict(self, holder: ClientState, why: str) -> None:
         async with self._registry_lock:
             if self._registry.get(holder.session_id) is not holder:
                 return
             self._registry.pop(holder.session_id, None)
+            self._last_activity = time.monotonic()
         log.warning(
-            "evicted zombie holder of name %r (session %s, pid %s)",
-            holder.name, holder.session_id, holder.pid,
+            "evicted zombie holder of name %r (session %s, pid %s): %s",
+            holder.name, holder.session_id, holder.pid, why,
         )
         self._mark_session_disconnected(holder)
+        self._agent_left(holder, presence.EVICTED)
         await self._broadcast_event(
             {"op": "peer_left", "session_id": holder.session_id}, exclude=holder.session_id,
         )
         try:
-            await holder.ws.close(code=4001, reason="name reclaimed")
-        except Exception:
-            pass
+            await asyncio.wait_for(
+                holder.ws.close(code=4001, reason=why), timeout=DISCONNECT_NOTICE_TIMEOUT_S,
+            )
+        except Exception as e:
+            log.warning("closing %r failed: %s", holder.name, type(e).__name__)
 
-    async def _is_zombie(self, holder: ClientState) -> bool:
-        if self._zombie_probe_seconds <= 0:
-            return False
+    async def _is_zombie(self, holder: ClientState, timeout: Optional[float] = None) -> bool:
+        async def ping() -> None:
+            await (await holder.ws.ping())
+
         try:
-            pong = await holder.ws.ping()
-            await asyncio.wait_for(pong, timeout=self._zombie_probe_seconds)
+            await asyncio.wait_for(
+                ping(), timeout=self._zombie_probe_seconds if timeout is None else timeout,
+            )
         except (asyncio.TimeoutError, websockets.ConnectionClosed):
             return True
         except Exception as e:
@@ -633,6 +795,7 @@ class Server:
             return
         by = state.name or self._from_id_for(state)[:8]
         recorded = self._record_disconnect(target, by)
+        self._agent_left(target, presence.DISCONNECTED)
         log.info("%r disconnected %r (session %s)", by, name, target.session_id)
         await self._broadcast_event(
             {"op": "peer_left", "session_id": target.session_id}, exclude=target.session_id,
@@ -707,11 +870,40 @@ class Server:
                     for c in self._registry.values()
                     if c.role == shared.Role.AGENT
                 ]
+                report = self._roster.report(time.time())
         if reject is not None:
             code, message = reject
             await self._send_error(state.ws, code, message)
             return
-        await state.ws.send(json.dumps({"op": "list_ok", "sessions": sessions}))
+        for entry in sessions:
+            entry.update(self._attention(entry["name"]))
+        await state.ws.send(json.dumps({
+            "op": "list_ok",
+            "sessions": sessions,
+            "partial": report.partial,
+            "warming_up": report.warming_up,
+            "missing": [
+                {"name": m.name, "reason": m.reason, "gone_seconds": m.gone_seconds}
+                for m in report.missing
+            ],
+        }))
+
+    def _attention(self, name: str) -> dict:
+        """What `list` adds about an agent that seems not to be reading."""
+        if self._store is None or not name or self._unread_count <= 0:
+            return {}
+        now = datetime.now(tz=timezone.utc).isoformat()
+        try:
+            count, oldest = self._store.unanswered_for_agent(name=name, now=now)
+        except Exception as e:
+            log.warning("sqlite unanswered lookup failed: %s", e)
+            return {}
+        if not presence.looks_unread(
+            count=count, oldest_at=oldest, now=now,
+            min_count=self._unread_count, min_seconds=self._unread_seconds,
+        ):
+            return {}
+        return {"unanswered": count, "unanswered_since": oldest}
 
     def _from_id_for(self, state: ClientState) -> str:
         if state.role == shared.Role.CONTROL:
@@ -878,6 +1070,7 @@ class Server:
         the sender must never be left believing it was accepted.
         """
         self._log_message(msg, kind="direct")
+        self._agent_spoke(msg)
         persisted = self._persist_message(msg, kind="direct", recipients=[target.session_id])
         pushed = await self._safe_send(target, msg)
         self._last_activity = time.monotonic()
@@ -966,6 +1159,7 @@ class Server:
         if in_reply_to:
             msg["in_reply_to_message_id"] = in_reply_to
         self._log_message(msg, kind="broadcast")
+        self._agent_spoke(msg)
         persisted = self._persist_message(
             msg,
             kind="broadcast",
@@ -1034,6 +1228,7 @@ class Server:
                         reject = (shared.ErrorCode.NAME_TAKEN, f"name {new_name!r} is taken")
                         break
             if reject is None:
+                old_name = target.name
                 target.name = new_name
                 if state is not target:
                     state.name = new_name
@@ -1041,6 +1236,9 @@ class Server:
             code, message = reject
             await self._send_error(state.ws, code, message)
             return
+        if old_name != new_name:
+            self._agent_left(replace(target, name=old_name), presence.RENAMED)
+            self._agent_joined(target)
         await state.ws.send(json.dumps({"op": "renamed", "name": new_name}))
         await self._broadcast_event(
             {"op": "renamed", "session_id": target_sid, "name": new_name},
@@ -1076,6 +1274,7 @@ class Server:
                 should_announce = False
         if should_announce:
             self._mark_session_disconnected(state)
+            self._agent_left(state, state.left_reason)
             await self._broadcast_event(
                 {"op": "peer_left", "session_id": state.session_id},
                 exclude=state.session_id,
@@ -1160,6 +1359,7 @@ class Server:
             return False
         msg = self._direct_message(state, target, last_sid, text, in_reply_to)
         self._log_message(msg, kind=policy.QUEUED_KIND)
+        self._agent_spoke(msg)
         # `queued` is a promise that the message will be replayed from SQLite,
         # so it is only given once the row is really there.
         if not self._persist_message(msg, kind=policy.QUEUED_KIND, recipients=[last_sid]):

@@ -78,6 +78,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     ensure_inbox(conn)
     ensure_settings(conn)
     ensure_disconnected_by(conn)
+    ensure_agents(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -209,6 +210,115 @@ def ensure_disconnected_by(conn: sqlite3.Connection) -> None:
 
 def _has_disconnected_by(conn: sqlite3.Connection) -> bool:
     return any(row[1] == "disconnected_by" for row in conn.execute("pragma table_info(sessions)"))
+
+
+def ensure_agents(conn: sqlite3.Connection) -> None:
+    """The identity of a named agent, which outlives its connections. Additive,
+    outside `user_version` like the inbox: an older build never reads it."""
+    conn.executescript(
+        """
+        create table if not exists agents (
+          name text primary key,
+          label text not null default '',
+          session_id text not null,
+          status text not null,
+          left_reason text,
+          first_seen_at text not null,
+          last_seen_at text not null,
+          left_at text,
+          last_spoke_at text,
+          connects integer not null default 1
+        );
+        """
+    )
+
+
+def agent_joined(
+    conn: sqlite3.Connection, *, name: str, label: str, session_id: str, at: str,
+) -> bool:
+    """Bind `name` to its current session. True when the name was already known."""
+    with conn:
+        known = conn.execute("select 1 from agents where name = ?", (name,)).fetchone()
+        conn.execute(
+            """
+            insert into agents (name, label, session_id, status, first_seen_at, last_seen_at)
+            values (?, ?, ?, 'online', ?, ?)
+            on conflict(name) do update set
+              label = excluded.label,
+              session_id = excluded.session_id,
+              status = 'online',
+              left_reason = null,
+              left_at = null,
+              last_seen_at = excluded.last_seen_at,
+              connects = agents.connects + 1
+            """,
+            (name, label, session_id, at, at),
+        )
+    return known is not None
+
+
+def agent_left(
+    conn: sqlite3.Connection, *, name: str, session_id: str, at: str, reason: str,
+) -> bool:
+    """Record a departure, only if `session_id` still holds the name: the late
+    close of a replaced connection must not take its successor offline."""
+    with conn:
+        cur = conn.execute(
+            """
+            update agents
+            set status = 'left', left_reason = ?, left_at = ?, last_seen_at = ?
+            where name = ? and session_id = ? and status = 'online'
+            """,
+            (reason, at, at, name, session_id),
+        )
+    return cur.rowcount > 0
+
+
+def agent_spoke(conn: sqlite3.Connection, *, name: str, at: str) -> None:
+    with conn:
+        conn.execute("update agents set last_spoke_at = ? where name = ?", (at, name))
+
+
+def close_orphaned_agents(conn: sqlite3.Connection, *, at: str, reason: str) -> int:
+    """At server start nobody is connected yet: whoever still reads online was
+    lost with the previous server."""
+    with conn:
+        cur = conn.execute(
+            "update agents set status = 'left', left_reason = ?, left_at = ? "
+            "where status = 'online'",
+            (reason, at),
+        )
+    return cur.rowcount
+
+
+def departed_agents(conn: sqlite3.Connection, *, since: str) -> list[sqlite3.Row]:
+    return list(conn.execute(
+        "select name, left_reason, left_at from agents "
+        "where status = 'left' and left_at >= ? order by name",
+        (since,),
+    ))
+
+
+def unanswered_for_agent(
+    conn: sqlite3.Connection, *, name: str, now: str,
+) -> tuple[int, str | None]:
+    """Directs filed for `name` since it last sent anything: (count, oldest).
+
+    Receipt says nothing about attention (a live listener prints and acks on its
+    own), so the evidence that someone is reading is that the agent speaks.
+    """
+    row = conn.execute(
+        """
+        select count(*), min(i.accepted_at)
+        from agents a
+        join inbox i on i.recipient_name = a.name
+        where a.name = ?
+          and i.accepted_at > coalesce(a.last_spoke_at, a.first_seen_at)
+          and (i.expires_at is null or i.expires_at >= ?)
+        """,
+        (name, now),
+    ).fetchone()
+    return row[0], row[1]
 
 
 def _utcnow() -> datetime:
@@ -1029,9 +1139,19 @@ def catch_up_direct(
 
 
 def latest_session_for_name(conn: sqlite3.Connection, *, name: str) -> str | None:
-    """Return the most recently seen session_id registered under `name`."""
+    """The session that holds `name`, or held it last.
+
+    The agent record decides; sessions are the fallback for names seen only by a
+    build without it, or whose recorded session was purged.
+    """
     if not name:
         return None
+    held = conn.execute(
+        "select s.id from agents a join sessions s on s.id = a.session_id where a.name = ?",
+        (name,),
+    ).fetchone()
+    if held:
+        return held["id"]
     row = conn.execute(
         """
         select id from sessions
@@ -1331,6 +1451,28 @@ class SqliteMessageStore:
         return mark_stale_sessions(
             self.connection, checked_at=checked_at, grace_seconds=grace_seconds,
         )
+
+    def agent_joined(self, *, name: str, label: str, session_id: str, at: str) -> bool:
+        return agent_joined(
+            self.connection, name=name, label=label, session_id=session_id, at=at,
+        )
+
+    def agent_left(self, *, name: str, session_id: str, at: str, reason: str) -> bool:
+        return agent_left(
+            self.connection, name=name, session_id=session_id, at=at, reason=reason,
+        )
+
+    def agent_spoke(self, *, name: str, at: str) -> None:
+        agent_spoke(self.connection, name=name, at=at)
+
+    def close_orphaned_agents(self, *, at: str, reason: str) -> int:
+        return close_orphaned_agents(self.connection, at=at, reason=reason)
+
+    def departed_agents(self, *, since: str) -> list[sqlite3.Row]:
+        return departed_agents(self.connection, since=since)
+
+    def unanswered_for_agent(self, *, name: str, now: str) -> tuple[int, str | None]:
+        return unanswered_for_agent(self.connection, name=name, now=now)
 
     def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]:
         return purge_expired(self.connection, now=now, retention_days=retention_days)

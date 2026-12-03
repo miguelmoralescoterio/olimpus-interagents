@@ -26,6 +26,12 @@ def unsupervised(monkeypatch):
     monkeypatch.setattr(spawn, "supervisor_owns", lambda *a: False)
 
 
+@pytest.fixture(autouse=True)
+def settled_server(monkeypatch):
+    """Test servers are seconds old; only the tests about it want them to say so."""
+    monkeypatch.setenv("INTERAGENTS_LIST_WARMUP_SECONDS", "0")
+
+
 @pytest.fixture
 def tmp_data_dir(tmp_path, monkeypatch):
     d = tmp_path / "interagents"
