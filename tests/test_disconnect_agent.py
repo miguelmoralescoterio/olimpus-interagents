@@ -74,9 +74,19 @@ async def _cli(*argv):
 
 async def _next(ws, op):
     while True:
-        frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+        try:
+            frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+        except (asyncio.TimeoutError, websockets.ConnectionClosed):
+            raise AssertionError(f"no {op!r} frame arrived") from None
         if frame.get("op") == op:
             return frame
+
+
+async def _closed(ws):
+    try:
+        await asyncio.wait_for(ws.wait_closed(), timeout=2.0)
+    except asyncio.TimeoutError:
+        raise AssertionError("the server did not close the connection") from None
 
 
 def _names(srv):
@@ -84,9 +94,11 @@ def _names(srv):
 
 
 def _session(srv, session_id):
-    return dict(srv._store.connection.execute(
-        "select status, disconnected_by from sessions where id = ?", (session_id,),
+    row = dict(srv._store.connection.execute(
+        "select * from sessions where id = ?", (session_id,),
     ).fetchone())
+    # A missing column reads as absent, so the caller's comparison is what fails.
+    return {key: row[key] for key in ("status", "disconnected_by") if key in row}
 
 
 class TestDisconnectingAnAgent:
@@ -97,7 +109,7 @@ class TestDisconnectingAnAgent:
 
         code = await _cli("--name", "ghost")
         notice = await _next(ghost, "disconnected")
-        await asyncio.wait_for(ghost.wait_closed(), timeout=2.0)
+        await _closed(ghost)
 
         assert code == 0
         assert notice == {"op": "disconnected", "by": "milk"}
@@ -230,7 +242,7 @@ class TestTheRecordCannotBeWritten:
         monkeypatch.setattr(target.ws, "send", stuck)
         with caplog.at_level(logging.WARNING):
             code = await _cli("--name", "ghost")
-        await asyncio.wait_for(ghost.wait_closed(), timeout=2.0)
+        await _closed(ghost)
 
         assert code == 0
         assert ghost.close_code == 4002
