@@ -364,6 +364,10 @@ class TestReceivedQueuedIsNotPushedAgain:
     ):
         _direct(store, "q1", session="luffy-1", kind="queued")
         store.connection.execute("update message_deliveries set delivery_state = ?", (state,))
+        store.connection.execute(
+            "insert into message_deliveries (message_id, session_id, delivery_state, disposition)"
+            " values ('q1', 'luffy-0', 'pending', 'none')"
+        )
 
         assert (_inbox_row(store, "q1")["delivered_at"], _owed(store, "luffy-2")) == (None, [])
 
