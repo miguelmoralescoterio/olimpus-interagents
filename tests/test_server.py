@@ -452,6 +452,9 @@ class TestBroadcast:
         finally:
             await ws.close()
 
+    # Baseline 28.44s: repeated real socket close/wait cycles. Allow ~10x
+    # headroom under heavy host load without raising the whole suite's limit.
+    @pytest.mark.timeout(300)
     async def test_rate_limit_per_listener_not_per_connection(self, running_server):
         """Helpers (role=control) must not bypass the broadcast rate limit by
         opening a fresh connection per send."""
