@@ -614,8 +614,11 @@ python3 <bin>/decisions.py withdraw <id>
 - Questions and answers are shown only with `--include-text`; do not put secrets
   in them. `events` records `decision_asked`/`decision_answered` with the id only.
 - It notifies nobody. Retention does not delete decisions.
-- Identity is not authenticated: the check stops mistakes and self-approval from
-  a connected session, not a process that hides where it runs.
+- **Protects against carelessness, not deliberate evasion.** Identity is not
+  authenticated: whoever wants to sign as somebody else can (`setsid`/`nohup` out
+  of the agent's tree), and no local mechanism prevents it without real
+  authentication. The inbox is for coordination and measurement, not access
+  control. Without `psutil` it refuses and says so.
 
 ## retention — old history
 

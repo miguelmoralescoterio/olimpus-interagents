@@ -49,6 +49,10 @@ def _identity(claimed: str) -> str:
     else. Only a plain terminal says its name with --by: not knowing who an agent
     is does not make it whoever it says."""
     session = _session_name()
+    if not session and not shared.can_see_process_tree():
+        raise decisionbox.DecisionError(
+            "psutil is missing, so I cannot tell whether this runs inside an agent: "
+            "use the bus venv (interagents install-deps)")
     if not session and shared.find_agent_ancestor_pid() > 0:
         raise decisionbox.DecisionError(
             "this runs inside an agent that the bus does not know: connect first, "

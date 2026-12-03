@@ -4,6 +4,7 @@ the listing says about an agent that cannot receive."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import runpy
@@ -382,6 +383,21 @@ def test_an_identity_that_cannot_be_removed_does_not_stop_the_eviction(monkeypat
     assert "identity not removed: PermissionError" in caplog.text
 
 
+async def test_a_connected_listener_leaves_its_identity_for_the_hooks(buses):  # noqa: F811
+    _, port, _ = await buses()
+    listener = client.Client(port=port, name="luffy", label="claude", ppid=KEY)
+    running = asyncio.create_task(listener.run())
+    try:
+        await _settle(lambda: identity.current() is not None)
+        who = identity.current()
+    finally:
+        listener.stop()
+        await asyncio.wait_for(running, timeout=5.0)
+
+    assert (who.name, who.session_id, who.port) == ("luffy", listener.session_id, port)
+    assert identity.current() == who, "it outlives the listener"
+
+
 def test_an_identity_that_cannot_be_written_is_said_by_the_monitor(monkeypatch, capsys):
     def refuse(key, who):
         raise PermissionError("no")
@@ -415,6 +431,20 @@ def test_with_its_monitor_expired_an_agent_still_cannot_answer_itself(
     store = bootstrap.open_decisions()
     assert store.get_decision(decision).answered_by == ""
     store.close()
+
+
+def test_without_psutil_it_says_it_cannot_tell_instead_of_trusting(capsys, monkeypatch):
+    storage.connect().close()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+
+    code = decisions.main(["ask", "--by", "miguel", "--text", "q"])
+
+    assert code == 1
+    assert "psutil is missing" in capsys.readouterr().err
+
+
+def test_the_process_tree_is_visible_with_psutil():
+    assert shared.can_see_process_tree() is True
 
 
 @pytest.mark.parametrize("command", [
@@ -451,7 +481,9 @@ def test_only_mail_that_is_still_owed_and_recent_counts():
     now = datetime.now(tz=timezone.utc)
     _file_direct("aa11", at=(now - timedelta(days=30)).isoformat())
     _file_direct("bb22", at=now.isoformat())
+    _file_direct("cc33", at=now.isoformat())
     store = bootstrap.open_store()
+    assert store.mark_read(message_id="cc33", session_id="s1", read_at=now.isoformat())
 
     owed = store.undelivered_by_name(
         now=now.isoformat(), since=(now - timedelta(days=7)).isoformat())
@@ -480,9 +512,8 @@ async def test_the_listing_says_who_cannot_receive(buses, ended):  # noqa: F811
     listing = await _list(milk)
     await milk.close()
 
-    entry = listing["cannot_receive"][0]
-    assert (entry["name"], entry["waiting"]) == ("luffy", 1)
-    assert entry["state"] == (presence.ENDED if ended else presence.NO_MONITOR)
+    assert [(d["name"], d["waiting"], d["state"]) for d in listing["cannot_receive"]] == [
+        ("luffy", 1, presence.ENDED if ended else presence.NO_MONITOR)]
     assert listing["receive_checked"] is True
     assert [m["name"] for m in listing["missing"]] == ([] if ended else ["luffy"])
     assert listing["partial"] is (not ended)

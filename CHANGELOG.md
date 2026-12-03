@@ -14,6 +14,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - An agent whose monitor had expired could sign decisions with any `--by`.
+
+### Known debt
+- Decision identity is not authenticated. Before the inbox governs anything with
+  consequences it needs a session token issued by the server.
 - Decision inbox, `bin/decisions.py` (OLIMPUSSW-1586, PR7): ask, list, answer
   once, withdraw, with the time each one waited. Nobody answers their own
   question. `list` exits 0 whole, 3 partial, 1 unreadable. Additive `decisions`
