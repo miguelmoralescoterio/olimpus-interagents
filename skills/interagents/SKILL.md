@@ -563,6 +563,34 @@ by hand must be noted**: kill a hung process or restore a snapshot, then `note` 
 - Exit 3 and `INCOMPLETE:`: the registry is younger than the window, has damaged
   or lost entries, or the watchdog is not running.
 
+## host hooks — delivery without a live monitor
+
+**Delivery at the next turn, not immediate delivery:** a hook runs when the host
+decides, so an idle session is not woken and a message can wait indefinitely.
+
+A `Monitor` expires after 30 minutes. With the hooks installed, each turn without
+one says so and lists who wrote and the message ids — never the text; read it
+with `state.py get-message <id>`, then `state.py mark-read <id>` (both work
+without the monitor), and re-arm.
+
+- **Install** (not done for you): merge `docs/hooks/claude-settings.json` into
+  your `settings.json`, keeping existing hooks. It takes effect in new sessions.
+  The path assumes the skill is linked at `~/.claude/skills/interagents`.
+- Events: `SessionStart` and `UserPromptSubmit` deliver; `SessionEnd` records
+  that the session ended. Not `Stop`: it fires after every turn.
+- `ENTREGA NO VERIFICADA` means the bus could not be read. It is not "no
+  messages".
+- A hook that is not installed, or that the host fails to run, says nothing:
+  check once that `SessionStart` prints its line.
+- Hosts without a live monitor (Codex, Kiro) are told to run `drain.py`.
+- The monitor writes `clients/<pid>.identity`, which survives it. A session that
+  connected with an older build has none: reconnect once.
+
+`list.py` prints `NO RECIBE: <name>` (and `NO-RECIBE` on its row) for an agent
+whose mail is not arriving: no monitor, session ended, or connected but not
+confirming for 2 minutes. It looks 7 days back. It needs a restarted server; an
+older one makes `list.py` say it could not check.
+
 ## decisions — questions waiting for somebody
 
 When you need the human (or another agent) to decide something, file it instead
@@ -575,7 +603,8 @@ python3 <bin>/decisions.py answer <id> --text '<answer>'
 python3 <bin>/decisions.py withdraw <id>
 ```
 
-- A connected session acts under its own name; `--by` is for a plain terminal.
+- An agent acts under its own name, monitor alive or not; `--by` is for a
+  terminal outside any agent. An agent the bus does not know is refused.
 - **You cannot answer your own question** (`luffy-2` is still `luffy`). Somebody
   else, or the human from a plain terminal, answers. Only the asker withdraws.
 - An answer is given once and never overwritten.

@@ -61,13 +61,16 @@ class TestAdapterConformance:
         assert PORT_METHODS == [
             "ack_delivery", "agent_joined", "agent_left", "agent_spoke",
             "apply_reply_disposition", "backfill_inbox", "catch_up_broadcasts", "close",
-            "close_orphaned_agents", "count_pending_deliveries", "departed_agents", "expire_undelivered", "export_state",
+            "close_orphaned_agents", "count_pending_deliveries", "departed_agents", "ended_agents", "expire_undelivered",
+            "export_state",
             "get_message", "inbox_for_name", "latest_session_for_name", "mark_delivered",
-            "mark_disposition", "mark_read", "mark_session_disconnected", "mark_stale_sessions",
+            "mark_disposition", "mark_read", "mark_session_disconnected", "mark_session_ended",
+            "mark_stale_sessions",
             "pending_inbox", "pending_replay_for_agent",
             "purge_events_older_than", "purge_older_than", "purge_pending_deliveries",
             "recent_events", "record_event", "retention_settings", "size_bytes",
-            "store_message", "touch_session", "unanswered_for_agent", "upsert_session",
+            "store_message", "touch_session", "unanswered_for_agent", "undelivered_by_name",
+            "upsert_session",
             "vacuum",
         ]
 

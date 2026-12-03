@@ -30,6 +30,7 @@ KINDS: dict[str, tuple[tuple[str, ...], frozenset]] = {
     "pulses_expired": (("count",), frozenset()),
     # `message_id` holds the decision id. Never who or what: the question is free
     # text an agent wrote and may quote somebody's secret.
+    "session_ended": (("agent", "session_id"), frozenset()),
     "decision_asked": (("message_id",), frozenset()),
     "decision_answered": (("message_id",), frozenset()),
 }

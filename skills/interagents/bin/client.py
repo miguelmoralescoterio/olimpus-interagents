@@ -38,7 +38,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from bin import shared, spawn
+from bin import identity, shared, spawn
 
 log = logging.getLogger("interagents.client")
 
@@ -142,6 +142,15 @@ def _init_drain_cursor(session_id: str) -> None:
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def _remember_identity(ppid: int, who: identity.Identity) -> None:
+    """What the host hooks use once this listener is gone."""
+    try:
+        identity.write(ppid, who)
+    except OSError as e:
+        _print_line(
+            f"[interagents] hooks will not deliver after this monitor ends: {type(e).__name__}")
 
 
 def _resolve_ppid() -> int:
@@ -395,6 +404,8 @@ class Client:
                 "created_at": datetime.now(tz=timezone.utc).isoformat(),
             })
             _init_drain_cursor(self.session_id)
+            _remember_identity(self.ppid, identity.Identity(
+                self.name, self.session_id, self.label, self.port))
 
             acks = shared.CAP_ACK in (welcome.get("capabilities") or [])
             ping_task = asyncio.create_task(self._ping_loop(ws))
@@ -440,6 +451,10 @@ class Client:
         """Another session disconnected this one: stop, do not reconnect."""
         who = shared.sanitize_for_stdout(str(by or ""))[:40]
         _print_line(f"[interagents] disconnected by {who!r}; not reconnecting")
+        try:
+            identity.forget(self.ppid)
+        except OSError as e:
+            log.warning("identity not removed: %s", type(e).__name__)
         self._stop.set()
 
     async def _show(self, payload: dict) -> None:

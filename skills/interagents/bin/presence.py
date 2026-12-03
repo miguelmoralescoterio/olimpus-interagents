@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Collection, Mapping
 
 # Ways of leaving after which the agent is expected back.
 DROPPED = "dropped"
@@ -99,3 +100,33 @@ def looks_unread(
         return False
     waited = datetime.fromisoformat(now) - datetime.fromisoformat(oldest_at)
     return waited.total_seconds() >= min_seconds
+
+
+# Why an agent is not receiving.
+NO_MONITOR = "no_monitor"
+ENDED = "ended"
+UNCONFIRMED = "unconfirmed"
+
+
+@dataclass(frozen=True)
+class Deaf:
+    name: str
+    state: str
+    waiting: int
+    since: str
+
+
+def cannot_receive(
+    *, undelivered: Mapping[str, tuple[int, str]], connected: Collection[str],
+    ended: Collection[str], unconfirmed_before: str,
+) -> tuple[Deaf, ...]:
+    """Names with mail that is not getting to them. A connected one counts once
+    its oldest message is older than `unconfirmed_before`: a push in flight is
+    not a failure."""
+    found = []
+    for name, (waiting, since) in sorted(undelivered.items()):
+        if name not in connected:
+            found.append(Deaf(name, ENDED if name in ended else NO_MONITOR, waiting, since))
+        elif since < unconfirmed_before:
+            found.append(Deaf(name, UNCONFIRMED, waiting, since))
+    return tuple(found)

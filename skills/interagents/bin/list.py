@@ -32,6 +32,13 @@ from bin import shared, discover
 EXIT_PARTIAL = 3
 
 
+_DEAF = {
+    "no_monitor": "sin monitor",
+    "ended": "su sesión terminó",
+    "unconfirmed": "conectado pero no confirma",
+}
+
+
 def _warnings(resp: dict) -> list[str]:
     """What the table cannot say by itself. Printed to stderr: scripts read the
     first column of stdout as agent names."""
@@ -44,6 +51,13 @@ def _warnings(resp: dict) -> list[str]:
         lines.append(f"PARCIAL: faltan {who}")
     if resp.get("warming_up"):
         lines.append("PARCIAL: el servidor acaba de arrancar; pueden faltar agentes")
+    for deaf in resp.get("cannot_receive") or []:
+        lines.append(
+            f"NO RECIBE: {deaf['name']} ({_DEAF.get(deaf['state'], deaf['state'])}); "
+            f"{deaf['waiting']} mensajes esperando desde hace {_format_since(deaf['since'])}"
+        )
+    if resp.get("receive_checked") is False:
+        lines.append("NO PUDE comprobar quién no está recibiendo")
     for s in resp.get("sessions", []):
         if s.get("unanswered"):
             lines.append(
@@ -155,6 +169,7 @@ async def _run(args) -> int:
             print(f"unexpected response: {resp}", file=sys.stderr)
             return 1
         print(f"{'NAME':<24} {'LABEL':<24} {'CWD':<40} {'SINCE':<8} ID")
+        deaf = {d["name"] for d in resp.get("cannot_receive") or []}
         for s in resp["sessions"]:
             name = s.get("name", "") or "(unnamed)"
             label = s.get("label", "")
@@ -163,7 +178,11 @@ async def _run(args) -> int:
                 cwd = "…" + cwd[-37:]
             since = _format_since(s.get("since", ""))
             sid = s.get("session_id", "")[:8]
-            print(f"{name:<24} {label:<24} {cwd:<40} {since:<8} {sid}")
+            print(f"{name:<24} {label:<24} {cwd:<40} {since:<8} {sid}"
+                  + (" NO-RECIBE" if name in deaf else ""))
+        if "receive_checked" not in resp:
+            print("NO PUDE comprobar quién no está recibiendo: el servidor es de una "
+                  "versión anterior", file=sys.stderr)
         sys.stdout.flush()
         for line in _warnings(resp):
             print(line, file=sys.stderr)

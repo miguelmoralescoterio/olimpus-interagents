@@ -150,6 +150,15 @@ Install and restore (`docs/supervisors/README.md`) only if the user asks.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
+## Hooks and agents that cannot receive
+
+`python3 <skill-dir>/bin/interagents.py hook --event UserPromptSubmit` reports
+mail waiting (sender and id, never text) when no listener is alive; with a live
+Codex listener it points to `drain`. Wire it to your host's pre-turn hook if it
+has one; it is delivery at the next turn, never immediate. `ENTREGA NO
+VERIFICADA` is not "no messages". `list` prints `NO RECIBE: <name>` for an agent
+whose mail is not arriving.
+
 ## Decisions waiting for somebody
 
 `python3 <skill-dir>/bin/interagents.py decisions ask --text '…'`, then

@@ -25,7 +25,7 @@ import socket
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -44,6 +44,11 @@ from bin.ports import (
 )
 
 log = logging.getLogger("interagents.server")
+
+# How far back mail that never arrived still counts, and how long a connected
+# listener may take to confirm a push.
+DEAF_WINDOW = timedelta(days=7)
+UNCONFIRMED_AFTER = timedelta(seconds=120)
 
 LIVE_MONITOR_STRATEGY = "live_monitor"
 # Lookback for re-attaching unread directs on reconnect. Bounded so a re-armed
@@ -950,16 +955,42 @@ class Server:
             return
         for entry in sessions:
             entry.update(self._attention(entry["name"]))
+        receiving, ended = self._receiving({entry["name"] for entry in sessions})
+        # A session that said it was over is not on its way back.
+        missing = [m for m in report.missing if m.name not in ended]
         await state.ws.send(json.dumps({
             "op": "list_ok",
             "sessions": sessions,
-            "partial": report.partial,
+            "partial": report.warming_up or bool(missing),
             "warming_up": report.warming_up,
             "missing": [
                 {"name": m.name, "reason": m.reason, "gone_seconds": m.gone_seconds}
-                for m in report.missing
+                for m in missing
             ],
+            **receiving,
         }))
+
+    def _receiving(self, connected: set[str]) -> tuple[dict, set[str]]:
+        """Who has mail that is not getting to them. When it cannot be checked
+        the answer says so instead of sending an empty list."""
+        if self._store is None:
+            return {"receive_checked": False}, set()
+        now = datetime.now(tz=timezone.utc)
+        try:
+            ended = self._store.ended_agents()
+            deaf = presence.cannot_receive(
+                undelivered=self._store.undelivered_by_name(
+                    now=now.isoformat(), since=(now - DEAF_WINDOW).isoformat()),
+                connected=connected, ended=ended,
+                unconfirmed_before=(now - UNCONFIRMED_AFTER).isoformat(),
+            )
+        except Exception as e:
+            log.warning("sqlite receive check failed: %s", type(e).__name__)
+            return {"receive_checked": False}, set()
+        return {
+            "receive_checked": True,
+            "cannot_receive": [asdict(entry) for entry in deaf],
+        }, ended - connected
 
     def _attention(self, name: str) -> dict:
         """What `list` adds about an agent that seems not to be reading."""
