@@ -69,6 +69,13 @@ class TestWhatGetsBackfilled:
 
         assert (storage.backfill_inbox(db, since=WINDOW_START), _filed(db)) == (0, {})
 
+    @pytest.mark.parametrize("to_name", ["", None])
+    def test_a_direct_without_a_recipient_name_is_never_filed(self, db, to_name):
+        _legacy(db, "m1", kind="queued")
+        db.execute("update messages set to_name = ?", (to_name,))
+
+        assert (storage.backfill_inbox(db, since=WINDOW_START), _filed(db)) == (0, {})
+
     @pytest.mark.parametrize("state", ["delivered", "read"])
     def test_a_message_some_session_received_is_left_alone(self, db, state):
         _legacy(db, "m1", kind="queued")
