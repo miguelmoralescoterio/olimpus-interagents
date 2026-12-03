@@ -435,7 +435,7 @@ class TestLimitsOfTheSweep:
 
 class TestRemaining:
     @pytest.mark.parametrize("messages, limit, remaining, capped", [
-        (6, 4, 4, True),
+        (8, 4, 4, True),
         (5, 6, 4, False),
     ])
     def test_it_is_counted_no_further_than_the_batch_limit(
