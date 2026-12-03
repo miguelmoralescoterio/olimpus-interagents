@@ -61,12 +61,14 @@ class TestAdapterConformance:
         assert PORT_METHODS == [
             "ack_delivery", "agent_joined", "agent_left", "agent_spoke",
             "apply_reply_disposition", "backfill_inbox", "catch_up_broadcasts", "close",
-            "close_orphaned_agents", "departed_agents", "expire_undelivered", "export_state",
+            "close_orphaned_agents", "count_pending_deliveries", "departed_agents", "expire_undelivered", "export_state",
             "get_message", "inbox_for_name", "latest_session_for_name", "mark_delivered",
             "mark_disposition", "mark_read", "mark_session_disconnected", "mark_stale_sessions",
-            "pending_inbox", "pending_replay_for_agent", "purge_expired", "purge_older_than",
-            "recent_events", "record_event", "retention_settings", "store_message",
-            "touch_session", "unanswered_for_agent", "upsert_session",
+            "pending_inbox", "pending_replay_for_agent",
+            "purge_events_older_than", "purge_older_than", "purge_pending_deliveries",
+            "recent_events", "record_event", "retention_settings", "size_bytes",
+            "store_message", "touch_session", "unanswered_for_agent", "upsert_session",
+            "vacuum",
         ]
 
     @pytest.mark.parametrize("method", PORT_METHODS)
@@ -166,8 +168,8 @@ class TestStoreContract:
         store.mark_session_disconnected(session_id="luffy-1", disconnected_at=LATER)
         assert store.mark_stale_sessions(checked_at=LATER, grace_seconds=1) == 0
 
-    def test_purge_counts_what_it_removed(self, store):
-        assert store.purge_expired(now=NOW, retention_days=1) == {"deliveries": 0, "messages": 0}
+    def test_a_sweep_of_an_empty_store_removes_nothing(self, store):
+        assert store.purge_older_than(days=1, limit=10).deleted == 0
 
     def test_a_reply_prefix_closes_the_original_message(self, store):
         _session(store, "luffy-old", "luffy")
@@ -261,7 +263,8 @@ class RecordingStore:
     """In-memory store that answers like an empty one and records each port call."""
 
     DEFAULTS = {
-        "mark_stale_sessions": 0, "purge_expired": {"deliveries": 0, "messages": 0},
+        "mark_stale_sessions": 0,
+        "retention_settings": ports.RetentionSettings(days=60, batch_limit=5000),
         "expire_undelivered": [], "touch_session": True, "catch_up_broadcasts": 0,
         "backfill_inbox": 0, "latest_session_for_name": None,
         "pending_replay_for_agent": [], "mark_delivered": True, "mark_read": True,
@@ -392,25 +395,15 @@ class TestServerSettingsReachThePort:
         await srv.wait_ready()
         return fake, srv, task, token
 
-    async def test_configured_retention_purges_through_the_port_at_start(
+    async def test_nothing_is_purged_while_the_server_starts(
         self, tmp_data_dir, free_port, monkeypatch,
     ):
-        monkeypatch.setenv("INTERAGENTS_RETENTION_DAYS", "2")
         fake, srv, task, _ = await self._run_server(tmp_data_dir, free_port, monkeypatch)
         srv.stop()
         await asyncio.wait_for(task, timeout=2.0)
 
-        purges = fake.named("purge_expired")
-        assert [call["retention_days"] for call in purges] == [2.0]
-        assert purges[0]["now"] == fake.named("mark_stale_sessions")[0]["checked_at"]
-
-    async def test_retention_is_off_by_default(self, tmp_data_dir, free_port, monkeypatch):
-        monkeypatch.delenv("INTERAGENTS_RETENTION_DAYS", raising=False)
-        fake, srv, task, _ = await self._run_server(tmp_data_dir, free_port, monkeypatch)
-        srv.stop()
-        await asyncio.wait_for(task, timeout=2.0)
-
-        assert fake.named("purge_expired") == []
+        assert fake.named("purge_older_than") == []
+        assert fake.named("purge_events_older_than") == []
 
     async def test_configured_broadcast_catch_up_runs_through_the_port_on_connect(
         self, tmp_data_dir, free_port, monkeypatch,

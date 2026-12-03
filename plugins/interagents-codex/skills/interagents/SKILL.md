@@ -150,17 +150,24 @@ Install and restore (`docs/supervisors/README.md`) only if the user asks.
 To restart the server follow `docs/supervisors/README.md` ("Restart the server
 under launchd"): load the job **before** killing a client-spawned server.
 
-## Retention of old history (nothing runs it yet)
+## Retention of old history
 
-The store can delete history older than a number of days, one bounded batch per
-call. **No command and no server task triggers it yet** (scheduler and manual
-`VACUUM` command: pending, PR5b). Two keys in the `settings` table, read on every
-sweep: `retention_days` (default `60`; `0` or less disables it) and
-`purge_batch_limit` (default `5000` rows per sweep, at least `2`). A non-integer
-value makes the sweep fail without deleting. It removes old messages (read or
-not) with their deliveries and inbox rows, and old unreferenced sessions; never
-`messages.log`, never `VACUUM`. It reports counts only: `deleted`,
-`purged_undelivered`, `purged_unread`, `remaining`, `took_ms`.
+The server removes one bounded batch of old history every 30 minutes (never at
+startup). Settings in the `settings` table, read on every sweep:
+`retention_days` (`60`; `0` or less disables it), `events_retention_days` (`180`,
+the `events` table has its own window), `purge_batch_limit` (`5000`, at least `2`)
+and `purge_interval_minutes` (`30`). `INTERAGENTS_RETENTION_DAYS` is no longer
+read. Old messages leave whether or not anybody read them. `server.log` reports
+counts only; `remaining=5000+` means at least another batch.
+
+Manual maintenance, a dry run unless `--yes`:
+
+- `python3 <skill-dir>/bin/interagents.py maintenance vacuum [--yes]` — stop the
+  bus and its launchd job first. Replaces **all** snapshots with a fresh verified
+  one, because older clones would keep a full copy of the old database alive.
+- `... maintenance purge-pending --since YYYY-MM-DD --before YYYY-MM-DD [--yes]` —
+  deletes never-received deliveries of that range. Needs the operator's
+  authorization.
 
 ## events — what happened on the bus
 
@@ -183,7 +190,7 @@ event holds ids, names, counts and codes, **never message text**.
 - Exit 1: the database could not be read.
 - With SQLite persistence turned off nothing is recorded, and the command says so.
 
-The table is not purged yet.
+Events older than `events_retention_days` (180) are removed by the server.
 
 ## Inspecting state
 

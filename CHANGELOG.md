@@ -5,6 +5,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Retention now runs (OLIMPUSSW-1586, PR9b). **The server deletes history older
+  than 60 days**, one bounded batch every 30 minutes, never at startup. Old
+  messages leave whether or not anybody read them. Back up before the first
+  restart if that history matters.
+  - `purge_expired` and the opt-in `INTERAGENTS_RETENTION_DAYS` are gone; the
+    variable is ignored with a warning. `retention_days` is the only window.
+  - `remaining` is counted no further than the batch limit
+    (`remaining_capped`), instead of walking every old row on each sweep.
+  - Events have their own window, `events_retention_days` (180). New setting
+    `purge_interval_minutes` (30) and index `events(at)`; additive, no
+    `user_version` bump (rollback = run the previous build, which purges nothing).
+
+### Added
+- `bin/maintenance.py` (OLIMPUSSW-1586, PR9b), by hand only and a dry run without
+  `--yes`: `vacuum` (bus stopped; replaces all snapshots with a fresh verified one)
+  and `purge-pending --since --before` (never-received deliveries of a range).
+
 ### Removed
 - `catch_up_direct` (OLIMPUSSW-1586, PR10): reconnecting no longer copies
   delivery rows to the new `session_id`. The replay reads by agent name, and a

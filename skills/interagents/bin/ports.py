@@ -43,6 +43,8 @@ class SnapshotStore(Protocol):
 class RetentionSettings:
     days: int
     batch_limit: int
+    interval_minutes: int = 30
+    events_days: int = 180
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,8 @@ class PurgeReport:
     """Counts of one retention batch, never message content.
 
     `deleted` is rows removed (all tables, never above the batch limit) and
-    `remaining` the rows still eligible once the batch finished. The two message
+    `remaining` the rows still eligible once the batch finished, counted no
+    further than the batch limit (`remaining_capped`: there may be more). The two message
     counters never overlap: `purged_undelivered` reached no process at all;
     `purged_unread` reached one but nothing ever marked it read.
     """
@@ -60,6 +63,8 @@ class PurgeReport:
     purged_undelivered: int = 0
     remaining: int = 0
     took_ms: int = 0
+    older_than_days: int = 0
+    remaining_capped: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,9 +135,17 @@ class MessageStore(Protocol):
 
     def mark_stale_sessions(self, *, checked_at: str, grace_seconds: float) -> int: ...
 
-    def purge_expired(self, *, now: str, retention_days: float) -> dict[str, int]: ...
-
     def retention_settings(self) -> RetentionSettings: ...
+
+    def purge_events_older_than(self, days: int, limit: int) -> int: ...
+
+    def count_pending_deliveries(self, since: str, before: str) -> int: ...
+
+    def purge_pending_deliveries(self, since: str, before: str, limit: int) -> int: ...
+
+    def size_bytes(self) -> int: ...
+
+    def vacuum(self) -> None: ...
 
     def purge_older_than(self, days: int, limit: int) -> PurgeReport: ...
 

@@ -38,8 +38,10 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, policy, presence, shared
-from bin.ports import LifecycleEvent, LifecycleObserver, MessageStore, StoreConfigError
+from bin import bootstrap, policy, presence, retention, shared
+from bin.ports import (
+    LifecycleEvent, LifecycleObserver, MessageStore, RetentionConfigError, StoreConfigError,
+)
 
 log = logging.getLogger("interagents.server")
 
@@ -167,12 +169,9 @@ class Server:
             ),
         )
         self._warn_about_the_roster()
-        # Off by default: purging is a fase-de-produccion concern, not a
-        # blocker for local dev. Operators opt in explicitly per deployment.
-        self._retention_days = self._env_float(
-            "INTERAGENTS_RETENTION_DAYS",
-            default=0,
-        )
+        if os.environ.get("INTERAGENTS_RETENTION_DAYS") is not None:
+            log.warning("INTERAGENTS_RETENTION_DAYS is no longer read; set "
+                        "'retention_days' in the settings table")
 
     def _warn_about_the_roster(self) -> None:
         """Settings that would make `list` quieter than it looks must be heard."""
@@ -194,15 +193,6 @@ class Server:
                 checked_at=startup_ts,
                 grace_seconds=shared.PONG_TIMEOUT_S,
             )
-            if self._retention_days > 0:
-                purged = self._store.purge_expired(
-                    now=startup_ts,
-                    retention_days=self._retention_days,
-                )
-                log.info(
-                    "startup retention purge: %s deliveries, %s messages",
-                    purged["deliveries"], purged["messages"],
-                )
         except StoreConfigError as e:
             log.error("message store misconfigured, refusing to start: %s", e)
             raise
@@ -250,12 +240,14 @@ class Server:
         idle_task = asyncio.create_task(self._idle_shutdown_loop())
         sweep_task = asyncio.create_task(self._expiry_sweep_loop())
         liveness_task = asyncio.create_task(self._liveness_sweep_loop())
+        purge_task = asyncio.create_task(self._purge_loop())
         try:
             await self._stop.wait()
         finally:
             idle_task.cancel()
             sweep_task.cancel()
             liveness_task.cancel()
+            purge_task.cancel()
             server.close()
             await server.wait_closed()
             self._record("server_stopped")
@@ -342,6 +334,54 @@ class Server:
             except asyncio.CancelledError:
                 return
             self._expire_undelivered()
+
+    async def _purge_loop(self) -> None:
+        """Remove old history one batch at a time. It waits before the first
+        batch, so the bus is already serving, and never runs two at once."""
+        while self._store is not None and not self._stop.is_set():
+            try:
+                await asyncio.sleep(self._purge_pause_seconds())
+            except asyncio.CancelledError:
+                return
+            self._purge_once()
+            self._purge_events_once()
+
+    def _purge_pause_seconds(self) -> float:
+        try:
+            return retention.next_pause_seconds(self._store)
+        except Exception as e:
+            log.warning("purge settings unreadable: %s", type(e).__name__)
+            return retention.DEFAULT_PAUSE_SECONDS
+
+    def _purge_once(self) -> None:
+        try:
+            report = retention.sweep(self._store)
+        except RetentionConfigError as e:
+            log.warning("purge skipped: %s", e)
+            return
+        except Exception as e:
+            log.warning("purge failed, will retry: %s", type(e).__name__)
+            return
+        if report.deleted or report.remaining:
+            log.info(
+                "purge: deleted=%d older_than=%dd purged_undelivered=%d "
+                "purged_unread=%d remaining=%d%s took=%dms",
+                report.deleted, report.older_than_days, report.purged_undelivered,
+                report.purged_unread, report.remaining,
+                "+" if report.remaining_capped else "", report.took_ms,
+            )
+
+    def _purge_events_once(self) -> None:
+        try:
+            deleted = retention.sweep_events(self._store)
+        except RetentionConfigError as e:
+            log.warning("event purge skipped: %s", e)
+            return
+        except Exception as e:
+            log.warning("event purge failed, will retry: %s", type(e).__name__)
+            return
+        if deleted:
+            log.info("purge: deleted_events=%d", deleted)
 
     def _open_event_log(self) -> None:
         self._events = bootstrap.open_event_recorder(self._store)

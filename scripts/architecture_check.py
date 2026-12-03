@@ -26,6 +26,7 @@ BUNDLE = Path("plugins/interagents-codex/skills/interagents")
 LAYERS = {
     "__init__": 0,
     "auto_start": 0,
+    "compaction": 1,
     "eventschema": 0,
     "policy": 0,
     "presence": 0,
@@ -49,6 +50,7 @@ LAYERS = {
     "server": 3,
     "drain": 3,
     "events": 3,
+    "maintenance": 3,
     "mcp_stdio": 3,
     "state": 3,
     "watchdog": 3,
