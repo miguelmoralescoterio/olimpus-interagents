@@ -267,7 +267,7 @@ class TestIdentityOnTheBus:
         await ws.close()
 
         assert welcome["op"] == "welcome"
-        assert hook.seen()[0] == ("connected", "kanon", sid, "")
+        assert hook.seen()[:1] == [("connected", "kanon", sid, "")]
         assert "lifecycle observer failed on connected: observer exploded" in caplog.text
 
     async def test_a_nameless_agent_has_no_identity_record(self, buses):
@@ -387,9 +387,9 @@ class TestAbandonedSockets:
         ghost = _GhostSocket("hang")
         _plant_ghost(srv, "kanon", ghost)
         srv._liveness_timeout_seconds = 0.3
-        reader = asyncio.create_task(_next(milk, "peer_left"))
         await srv._sweep_unresponsive()
-        left = await reader
+        assert "ghost-sid" not in srv._registry
+        left = await _next(milk, "peer_left")
         listing = await _listing(milk)
         await milk.close()
 
@@ -435,7 +435,7 @@ class TestUnreadMark:
         await milk.close()
 
         by_name = {s["name"]: s for s in marked["sessions"]}
-        assert by_name["kanon"]["unanswered"] == 2
+        assert by_name["kanon"].get("unanswered") == 2
         assert "unanswered" not in by_name["milk"]
         assert marked["partial"] is False
         assert [s for s in cleared["sessions"] if "unanswered" in s] == []
@@ -555,6 +555,10 @@ class TestStoreFailures:
         with caplog.at_level(logging.WARNING, logger="interagents.server"):
             milk, _, _ = await _agent(port, token, "milk")
             kanon, sid, welcome = await _agent(port, token, "kanon")
+            await _settle(lambda: len(hook.events) == 2)
+            assert [(e.kind, e.name) for e in hook.events] == [
+                ("connected", "milk"), ("connected", "kanon"),
+            ]
             await _send(milk, "kanon", "hola")
             received = await _next(kanon, "msg")
             listing = await _listing(milk)
