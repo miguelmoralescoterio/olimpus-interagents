@@ -263,6 +263,10 @@ def ended_agents(conn: sqlite3.Connection) -> set[str]:
         "select name from agents where ended_session_id = session_id")}
 
 
+def agents_last_seen(conn: sqlite3.Connection) -> dict[str, str]:
+    return {row[0]: row[1] for row in conn.execute("select name, last_seen_at from agents")}
+
+
 def undelivered_by_name(
     conn: sqlite3.Connection, *, now: str, since: str,
 ) -> dict[str, tuple[int, str]]:
@@ -1710,6 +1714,9 @@ class SqliteMessageStore:
 
     def ended_agents(self) -> set[str]:
         return ended_agents(self.connection)
+
+    def agents_last_seen(self) -> dict[str, str]:
+        return agents_last_seen(self.connection)
 
     def undelivered_by_name(self, *, now: str, since: str) -> dict[str, tuple[int, str]]:
         return undelivered_by_name(self.connection, now=now, since=since)

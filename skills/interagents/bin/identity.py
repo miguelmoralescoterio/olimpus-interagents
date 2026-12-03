@@ -78,6 +78,29 @@ def current() -> Identity | None:
     return read(shared.resolve_listener_key())
 
 
+def live_names() -> tuple[set[str], bool]:
+    """Names whose agent process is running, and whether that could be checked
+    for all of them."""
+    names: set[str] = set()
+    complete = shared.can_see_process_tree()
+    try:
+        files = [p for p in shared.clients_dir().iterdir() if p.suffix == ".identity"]
+    except FileNotFoundError:
+        return names, complete
+    except OSError:
+        return names, False
+    for path in files:
+        try:
+            key = int(path.stem)
+            who = read(key) if shared.safe_pid_alive(key) else None
+        except (ValueError, IdentityUnreadable):
+            complete = False
+            continue
+        if who is not None:
+            names.add(who.name)
+    return names, complete
+
+
 def other_holder(name: str) -> bool:
     """Another session of this machine has a live listener under `name`."""
     mine = shared.client_session_path(shared.resolve_listener_key())

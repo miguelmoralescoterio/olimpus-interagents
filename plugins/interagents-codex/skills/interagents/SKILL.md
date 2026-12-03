@@ -156,8 +156,10 @@ under launchd"): load the job **before** killing a client-spawned server.
 mail waiting (sender and id, never text) when no listener is alive; with a live
 Codex listener it points to `drain`. Wire it to your host's pre-turn hook if it
 has one; it is delivery at the next turn, never immediate. `ENTREGA NO
-VERIFICADA` is not "no messages". `list` prints `NO RECIBE: <name>` for an agent
-whose mail is not arriving.
+VERIFICADA` is not "no messages". `list` prints `NO RECIBE: <name>` only for an
+agent proven deaf (running without a monitor, or not confirming); `SESIÓN
+TERMINADA` and `NO SE SABE` are not that, and `SIN DATOS` counts names with no
+activity in 7 days (`list --all` names them).
 
 ## Decisions waiting for somebody
 

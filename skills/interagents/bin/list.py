@@ -33,13 +33,46 @@ EXIT_PARTIAL = 3
 
 
 _DEAF = {
-    "no_monitor": "sin monitor",
-    "ended": "su sesión terminó",
+    "no_monitor": "proceso vivo, sin monitor",
     "unconfirmed": "conectado pero no confirma",
 }
+# Not proven deaf, so they never share the NO RECIBE prefix.
+_NOT_DEAF = {
+    "ended": ("SESIÓN TERMINADA", "su sesión terminó"),
+    "unknown": ("NO SE SABE", "sin proceso conocido"),
+}
+_STALE = "stale"
 
 
-def _warnings(resp: dict) -> list[str]:
+def _owed(entry: dict) -> str:
+    return f"{entry['waiting']} mensajes esperando desde hace {_format_since(entry['since'])}"
+
+
+def _deaf_lines(entries: list[dict]) -> list[str]:
+    # A state this build does not know is shown as deaf rather than dropped.
+    return [
+        f"NO RECIBE: {e['name']} ({_DEAF.get(e['state'], e['state'])}); {_owed(e)}"
+        for e in entries if e["state"] not in _NOT_DEAF and e["state"] != _STALE
+    ]
+
+
+def _absent_lines(entries: list[dict], show_stale: bool) -> list[str]:
+    lines = []
+    for e in entries:
+        if e["state"] in _NOT_DEAF:
+            prefix, why = _NOT_DEAF[e["state"]]
+            lines.append(f"{prefix}: {e['name']} ({why}); {_owed(e)}")
+    stale = [e for e in entries if e["state"] == _STALE]
+    if stale:
+        waiting = sum(e["waiting"] for e in stale)
+        who = (": " + ", ".join(e["name"] for e in stale)) if show_stale else " (--all los nombra)"
+        lines.append(
+            f"SIN DATOS: {len(stale)} nombres sin actividad en 7 días tienen {waiting} "
+            f"mensajes esperando; no se sabe si existen{who}")
+    return lines
+
+
+def _warnings(resp: dict, show_stale: bool = False) -> list[str]:
     """What the table cannot say by itself. Printed to stderr: scripts read the
     first column of stdout as agent names."""
     lines = []
@@ -51,11 +84,8 @@ def _warnings(resp: dict) -> list[str]:
         lines.append(f"PARCIAL: faltan {who}")
     if resp.get("warming_up"):
         lines.append("PARCIAL: el servidor acaba de arrancar; pueden faltar agentes")
-    for deaf in resp.get("cannot_receive") or []:
-        lines.append(
-            f"NO RECIBE: {deaf['name']} ({_DEAF.get(deaf['state'], deaf['state'])}); "
-            f"{deaf['waiting']} mensajes esperando desde hace {_format_since(deaf['since'])}"
-        )
+    entries = resp.get("cannot_receive") or []
+    lines += _deaf_lines(entries)
     if resp.get("receive_checked") is False:
         lines.append("NO PUDE comprobar quién no está recibiendo")
     for s in resp.get("sessions", []):
@@ -65,7 +95,9 @@ def _warnings(resp: dict) -> list[str]:
                 f"desde hace {_format_since(s.get('unanswered_since', ''))} "
                 "y no ha enviado nada desde entonces"
             )
-    return lines
+    if resp.get("processes_checked") is False:
+        lines.append("NO PUDE comprobar qué procesos siguen vivos")
+    return lines + _absent_lines(entries, show_stale)
 
 
 def _format_since(iso: str) -> str:
@@ -169,7 +201,8 @@ async def _run(args) -> int:
             print(f"unexpected response: {resp}", file=sys.stderr)
             return 1
         print(f"{'NAME':<24} {'LABEL':<24} {'CWD':<40} {'SINCE':<8} ID")
-        deaf = {d["name"] for d in resp.get("cannot_receive") or []}
+        deaf = {d["name"] for d in resp.get("cannot_receive") or []
+                if d["state"] not in _NOT_DEAF and d["state"] != _STALE}
         for s in resp["sessions"]:
             name = s.get("name", "") or "(unnamed)"
             label = s.get("label", "")
@@ -184,7 +217,7 @@ async def _run(args) -> int:
             print("NO PUDE comprobar quién no está recibiendo: el servidor es de una "
                   "versión anterior", file=sys.stderr)
         sys.stdout.flush()
-        for line in _warnings(resp):
+        for line in _warnings(resp, getattr(args, "all", False)):
             print(line, file=sys.stderr)
     finally:
         await ws.close()
@@ -195,6 +228,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--self", action="store_true",
                         help="print only this session's status")
+    parser.add_argument("--all", action="store_true",
+                        help="name the agents with no activity in 7 days")
     args = parser.parse_args()
     return asyncio.run(_run(args))
 

@@ -191,6 +191,10 @@ class MessageStore(Protocol):
         """Names whose current session said it was over."""
         ...
 
+    def agents_last_seen(self) -> dict[str, str]:
+        """name -> last time it connected, left or ended its session."""
+        ...
+
     def undelivered_by_name(self, *, now: str, since: str) -> dict[str, tuple[int, str]]:
         """name -> (filed and never received, oldest accepted time)."""
         ...

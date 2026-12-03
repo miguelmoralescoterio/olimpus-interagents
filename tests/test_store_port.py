@@ -59,7 +59,7 @@ def _direct(store, message_id, *, session="luffy-old", to_name="luffy",
 class TestAdapterConformance:
     def test_the_port_lists_the_methods_the_server_needs(self):
         assert PORT_METHODS == [
-            "ack_delivery", "agent_joined", "agent_left", "agent_spoke",
+            "ack_delivery", "agent_joined", "agent_left", "agent_spoke", "agents_last_seen",
             "apply_reply_disposition", "backfill_inbox", "catch_up_broadcasts", "close",
             "close_orphaned_agents", "count_pending_deliveries", "departed_agents", "ended_agents", "expire_undelivered",
             "export_state",

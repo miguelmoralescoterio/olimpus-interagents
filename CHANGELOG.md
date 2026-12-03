@@ -13,6 +13,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- `list` no longer shows records of long-gone sessions as deaf agents
+  (OLIMPUSSW-1635). `NO RECIBE` needs proof (running process or live
+  connection); the rest is `SESIÓN TERMINADA`, `NO SE SABE` or one `SIN DATOS`
+  count line (`list --all` names them).
 - An agent whose monitor had expired could sign decisions with any `--by`.
 
 ### Known debt
