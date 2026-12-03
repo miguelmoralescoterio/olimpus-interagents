@@ -6,7 +6,9 @@ the bus.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 
 from bin.ports import MessageStore, PurgeReport, RetentionConfigError
 
@@ -34,7 +36,12 @@ def sweep_slices(store: MessageStore) -> Iterator[PurgeReport]:
 def merge(reports: list[PurgeReport]) -> PurgeReport:
     """The slices of one sweep as one report; what is left is the last word."""
     last = reports[-1]
+    tables: Counter = Counter()
+    for report in reports:
+        tables.update(dict(report.tables))
     return PurgeReport(
+        tables=tuple(tables.items()),
+        cutoff=last.cutoff,
         deleted=sum(r.deleted for r in reports),
         purged_unread=sum(r.purged_unread for r in reports),
         purged_undelivered=sum(r.purged_undelivered for r in reports),
@@ -53,6 +60,14 @@ def sweep_events(store: MessageStore) -> int:
     """One batch of the event log, by its own window: rows removed."""
     settings = store.retention_settings()
     return store.purge_events_older_than(settings.events_days, settings.batch_limit)
+
+
+def events_cutoff(store: MessageStore) -> str:
+    """The age boundary of the event log. Empty: its retention is off."""
+    days = store.retention_settings().events_days
+    if days <= 0:
+        return ""
+    return (datetime.now(tz=timezone.utc) - timedelta(days=days)).isoformat()
 
 
 def next_pause_seconds(store: MessageStore) -> float:

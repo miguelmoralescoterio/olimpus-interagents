@@ -33,7 +33,33 @@ KINDS: dict[str, tuple[tuple[str, ...], frozenset]] = {
     "session_ended": (("agent", "session_id"), frozenset()),
     "decision_asked": (("message_id",), frozenset()),
     "decision_answered": (("message_id",), frozenset()),
+    # The retention trail. `purge_deleted` is written in the transaction that
+    # deletes; the others close a cycle and say how it ended. `count` may be 0:
+    # with code `ok` that is a measured zero.
+    "purge_deleted": (("detail", "cutoff"), frozenset()),
 }
+
+PURGE_OK = "ok"
+PURGE_FAILED = "failed"
+PURGE_SKIPPED = "skipped"
+PURGE_DISABLED = "disabled"
+PURGE_INTERRUPTED = "interrupted"
+_CYCLE_CODES = frozenset(
+    {PURGE_OK, PURGE_FAILED, PURGE_SKIPPED, PURGE_DISABLED, PURGE_INTERRUPTED}
+)
+for _kind in ("history_purge", "event_purge", "manual_purge"):
+    KINDS[_kind] = (("code",), _CYCLE_CODES)  # the one place their codes are set
+PURGE_KINDS = frozenset({"purge_deleted", "history_purge", "event_purge", "manual_purge"})
+
+HISTORY_TABLES = ("messages", "message_deliveries", "inbox", "sessions")
+_TABLE = "|".join((*HISTORY_TABLES, "events"))
+_DETAIL = re.compile(rf"(?:{_TABLE})=\d{{1,12}}(?:,(?:{_TABLE})=\d{{1,12}})*")
+_CUTOFF = re.compile(r"\d{4}-\d\d-\d\d(?:T[0-9:.]+(?:\+\d\d:\d\d)?)?")
+
+
+def table_counts(tables: tuple[str, ...], counts: dict[str, int]) -> str:
+    """`table=rows` for every one of `tables`, zeros included."""
+    return ",".join(f"{table}={counts.get(table, 0)}" for table in tables)
 
 
 class InvalidEvent(ValueError):
@@ -43,18 +69,22 @@ class InvalidEvent(ValueError):
 
 def validate(
     *, kind: str, agent: str, session_id: str, message_id: str, count: int, code: str,
+    detail: str = "", cutoff: str = "",
 ) -> None:
     if kind not in KINDS:
         raise InvalidEvent("unknown kind")
     required, codes = KINDS[kind]
     values = {
         "agent": agent, "session_id": session_id, "message_id": message_id,
-        "count": count, "code": code,
+        "count": count, "code": code, "detail": detail, "cutoff": cutoff,
     }
     for field in required:
         if not values[field]:
             raise InvalidEvent(f"{kind} needs {field}")
-    for field, pattern in (("agent", _NAME), ("session_id", _SESSION), ("message_id", _MESSAGE)):
+    for field, pattern in (
+        ("agent", _NAME), ("session_id", _SESSION), ("message_id", _MESSAGE),
+        ("detail", _DETAIL), ("cutoff", _CUTOFF),
+    ):
         if values[field] and not pattern.fullmatch(values[field]):
             raise InvalidEvent(f"{field} is not an identifier")
     if code and code not in codes:

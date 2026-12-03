@@ -66,6 +66,9 @@ class PurgeReport:
     took_ms: int = 0
     older_than_days: int = 0
     remaining_capped: bool = False
+    # Rows removed per table, and the age boundary used. Empty: nothing was measured.
+    tables: tuple[tuple[str, int], ...] = ()
+    cutoff: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,8 @@ class EventRecord:
     message_id: str = ""
     count: int = 0
     code: str = ""
+    detail: str = ""
+    cutoff: str = ""
 
 
 @dataclass(frozen=True)

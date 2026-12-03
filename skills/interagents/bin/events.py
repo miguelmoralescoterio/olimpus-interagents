@@ -20,6 +20,7 @@ if str(_SKILL_DIR) not in sys.path:
 import argparse
 
 from bin import bootstrap
+from bin.eventschema import PURGE_KINDS
 from bin.ports import EventRecord, LostEvents
 
 DEFAULT_LIMIT = 20
@@ -39,8 +40,15 @@ def _line(event: EventRecord) -> str:
     return (
         f"{event.at:<33} {event.kind:<18} {event.agent or '-':<24} "
         f"{event.code or '-':<14} {event.message_id or '-':<10} "
-        f"{event.session_id[:8] or '-':<8} {event.count or '-'}"
+        f"{event.session_id[:8] or '-':<8} {_count(event)}"
+        + (f" {event.detail}" if event.detail else "")
+        + (f" cutoff={event.cutoff}" if event.cutoff else "")
     )
+
+
+def _count(event: EventRecord) -> str:
+    # For a purge, 0 is a result and has to read as one.
+    return str(event.count) if event.count or event.kind in PURGE_KINDS else "-"
 
 
 def _missing_from_the_window(

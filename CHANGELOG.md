@@ -9,6 +9,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Host hooks, `bin/hook.py` (OLIMPUSSW-1586, PR11): without a live monitor each
   turn lists who wrote (never the text); `SessionEnd` records the end of the
   session. Not installed automatically (`docs/hooks/claude-settings.json`).
+- Purge trail in `events` (OLIMPUSSW-1636): per table counts and cutoff, written
+  in the deleting transaction, and one row per cycle saying how it ended.
+  Additive columns `events.detail` and `events.cutoff` (rollback = run the
+  previous build).
 - `list` says who cannot receive. Additive column `agents.ended_session_id`
   (rollback = run the previous build).
 
