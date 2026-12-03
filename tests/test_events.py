@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import runpy
 import sqlite3
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
 
 import pytest
@@ -377,3 +379,33 @@ class TestServerEvents:
         assert welcome["op"] == "welcome"
         assert (code, shown) == (events.EXIT_INCOMPLETE, [])
         assert bootstrap.open_failure_trace().read().count == 4
+
+
+class TestRunAsAScript:
+    def test_the_exit_code_reaches_the_shell(self, tmp_data_dir, monkeypatch, capsys):
+        skill_dir = str(Path(events.__file__).resolve().parent.parent)
+        monkeypatch.setenv("INTERAGENTS_NO_REEXEC", "1")
+        monkeypatch.setattr(sys, "path", [p for p in sys.path if p != skill_dir])
+        monkeypatch.setattr(sys, "argv", ["events.py"])
+        bootstrap.open_failure_trace().note(error="StoreUnavailable", at=AT[0])
+
+        with pytest.raises(SystemExit) as done:
+            runpy.run_path(events.__file__, run_name="__main__")
+
+        assert (done.value.code, skill_dir in sys.path) == (events.EXIT_INCOMPLETE, True)
+
+    def test_it_runs_under_the_project_venv_when_there_is_one(self, tmp_path, monkeypatch):
+        venv_python = tmp_path / ".olimpus" / "interagents" / "venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.touch()
+        replaced = []
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("INTERAGENTS_NO_REEXEC", raising=False)
+        monkeypatch.setattr(os, "execv", lambda path, argv: replaced.append((path, argv)))
+        monkeypatch.setattr(sys, "argv", ["events.py", "--limit", "5"])
+
+        runpy.run_path(events.__file__, run_name="imported")
+
+        assert replaced == [
+            (str(venv_python), [str(venv_python), events.__file__, "--limit", "5"]),
+        ]
