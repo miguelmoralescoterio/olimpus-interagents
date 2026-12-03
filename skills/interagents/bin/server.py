@@ -94,6 +94,10 @@ class ClientState:
     left_reason: str = presence.DROPPED
 
 
+# Time given to the bus between two slices of a purge.
+PURGE_SLICE_PAUSE_SECONDS = 0.05
+
+
 class Server:
     def __init__(
         self,
@@ -338,13 +342,13 @@ class Server:
     async def _purge_loop(self) -> None:
         """Remove old history one batch at a time. It waits before the first
         batch, so the bus is already serving, and never runs two at once."""
-        while self._store is not None and not self._stop.is_set():
-            try:
+        try:
+            while self._store is not None and not self._stop.is_set():
                 await asyncio.sleep(self._purge_pause_seconds())
-            except asyncio.CancelledError:
-                return
-            self._purge_once()
-            self._purge_events_once()
+                await self._purge_once()
+                self._purge_events_once()
+        except asyncio.CancelledError:
+            return
 
     def _purge_pause_seconds(self) -> float:
         try:
@@ -353,15 +357,22 @@ class Server:
             log.warning("purge settings unreadable: %s", type(e).__name__)
             return retention.DEFAULT_PAUSE_SECONDS
 
-    def _purge_once(self) -> None:
+    async def _purge_once(self) -> None:
+        parts = []
         try:
-            report = retention.sweep(self._store)
+            for part in retention.sweep_slices(self._store):
+                parts.append(part)
+                await asyncio.sleep(PURGE_SLICE_PAUSE_SECONDS)
         except RetentionConfigError as e:
             log.warning("purge skipped: %s", e)
-            return
         except Exception as e:
             log.warning("purge failed, will retry: %s", type(e).__name__)
-            return
+        # Slices already committed are reported even if a later one failed.
+        if parts:
+            self._log_purge(retention.merge(parts))
+
+    @staticmethod
+    def _log_purge(report) -> None:
         if report.deleted or report.remaining:
             log.info(
                 "purge: deleted=%d older_than=%dd purged_undelivered=%d "

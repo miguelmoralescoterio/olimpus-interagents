@@ -541,7 +541,8 @@ under launchd"): load the job **before** killing a client-spawned server.
 The server removes history older than a number of days, **one bounded batch every
 30 minutes**. It waits a full interval after starting, so it never delays the
 startup, and a failed batch is logged and retried on the next one. A large backlog
-therefore drains over days, on purpose.
+therefore drains over days, on purpose. A batch is committed in slices of 500
+rows and the bus is served between them.
 
 Settings live in the `settings` table of `interagents.sqlite3` and are read on
 every sweep, so a change needs no restart (a new interval applies after the wait

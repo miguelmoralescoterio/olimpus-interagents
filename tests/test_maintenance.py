@@ -239,6 +239,40 @@ class TestPurgePendingCommand:
         assert _deliveries() == [("m1", session) for session in kept]
         assert (_count("messages"), _count("inbox")) == (1, 1)
 
+    def test_a_message_that_loses_every_delivery_is_not_deleted(self, store):
+        _message(store, "m1", recipients=["r1", "r2"])
+
+        _purge_pending("--yes")
+
+        assert _count("message_deliveries") == 0
+        assert (_count("messages"), _count("inbox")) == (1, 1)
+
+    @pytest.mark.parametrize("configured, batches", [("5000", [500, 500]), ("200", [200] * 4)])
+    def test_a_batch_is_never_bigger_than_a_slice(
+        self, store, monkeypatch, configured, batches,
+    ):
+        with store.connection:
+            store.connection.execute(
+                "update settings set value = ? where key = 'purge_batch_limit'", (configured,))
+        remaining = [sum(batches)]
+        limits: list[int] = []
+        pauses: list[float] = []
+
+        def fake(since, before, limit):
+            limits.append(limit)
+            deleted = min(limit, remaining[0])
+            remaining[0] -= deleted
+            return deleted
+
+        monkeypatch.setattr(store, "purge_pending_deliveries", fake)
+        monkeypatch.setattr(maintenance.time, "sleep", pauses.append)
+
+        total = maintenance._delete_pending(store, SINCE, BEFORE)
+
+        assert total == sum(batches)
+        assert limits == [*batches, batches[-1]]
+        assert pauses == [maintenance.BATCH_PAUSE_SECONDS] * len(batches)
+
     def test_only_messages_inside_the_range_are_affected(self, store):
         _message(store, "september", at="2026-09-30T23:59:59+00:00")
         _message(store, "first", at="2026-10-01T00:00:00+00:00")

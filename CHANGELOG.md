@@ -14,6 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     variable is ignored with a warning. `retention_days` is the only window.
   - `remaining` is counted no further than the batch limit
     (`remaining_capped`), instead of walking every old row on each sweep.
+  - A batch is committed in slices of 500 rows, serving the bus in between.
   - Events have their own window, `events_retention_days` (180). New setting
     `purge_interval_minutes` (30) and index `events(at)`; additive, no
     `user_version` bump (rollback = run the previous build, which purges nothing).

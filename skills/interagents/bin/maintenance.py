@@ -14,6 +14,7 @@ import os
 import shutil
 import socket
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,12 +27,14 @@ if (__name__ == "__main__" and not os.environ.get("INTERAGENTS_NO_REEXEC")
         and _RUNTIME.exists() and Path(sys.prefix) != _RUNTIME.parent.parent):
     os.execv(str(_RUNTIME), [str(_RUNTIME), *sys.argv])  # pragma: no cover
 
-from bin import bootstrap, compaction, shared
+from bin import bootstrap, compaction, retention, shared
 from bin.ports import MessageStore, SnapshotError
 
 # Deliveries younger than this may still be waiting for their reader.
 MIN_PENDING_AGE_DAYS = 1
 STAMP = "%Y%m%dT%H%M%S%fZ"
+# Between two delete batches, so a running bus can take the write lock.
+BATCH_PAUSE_SECONDS = 0.05
 
 
 def _server_listening(host: str, port: int) -> bool:
@@ -77,7 +80,8 @@ def _vacuum(store: MessageStore, args: argparse.Namespace) -> int:
 
 
 def _delete_pending(store: MessageStore, since: str, before: str) -> int:
-    limit = store.retention_settings().batch_limit
+    # Slices as small as the scheduler's: a bigger one locks the bus out for seconds.
+    limit = min(store.retention_settings().batch_limit, retention.SLICE_ROWS)
     if limit < 1:
         raise ValueError("setting 'purge_batch_limit' must be at least 1")
     total = 0
@@ -87,6 +91,7 @@ def _delete_pending(store: MessageStore, since: str, before: str) -> int:
         total += deleted
         if deleted < limit:
             return total
+        time.sleep(BATCH_PAUSE_SECONDS)
 
 
 def _purge_pending(store: MessageStore, args: argparse.Namespace) -> int:
