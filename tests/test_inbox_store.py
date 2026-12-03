@@ -358,6 +358,15 @@ class TestReceivedQueuedIsNotPushedAgain:
 
         assert (_owed(store, "luffy-1"), _owed(store, "luffy-2")) == ([], [])
 
+    @pytest.mark.parametrize("state", ["delivered", "read"])
+    def test_a_receipt_an_older_build_left_unstamped_in_the_inbox_still_counts(
+        self, store, state,
+    ):
+        _direct(store, "q1", session="luffy-1", kind="queued")
+        store.connection.execute("update message_deliveries set delivery_state = ?", (state,))
+
+        assert (_inbox_row(store, "q1")["delivered_at"], _owed(store, "luffy-2")) == (None, [])
+
     def test_a_queued_message_nobody_received_is_owed_to_the_next_session(self, store):
         _session(store, "luffy-1", "luffy")
         _direct(store, "q1", session="luffy-1", kind="queued")
