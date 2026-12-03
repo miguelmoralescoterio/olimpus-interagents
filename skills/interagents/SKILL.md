@@ -245,6 +245,15 @@ A name held by a connection that no longer answers (no pong within
 live client that asks for it, with a warning in the server log, instead of
 sending that client to `<name>-2`.
 
+**On `[interagents] bus server not reachable: nobody is listening …; retrying`**:
+the server is down or restarting. The monitor keeps trying and prints
+`[interagents] reconnected` when it is back (a first connect prints nothing).
+Do not re-arm it. If it does not come back, tell the user.
+
+**On `[interagents] server identity check failed … retrying`**: something holds
+the port and does not prove it is the bus. No token is sent. The monitor keeps
+trying and never stops by itself: tell the user.
+
 **On `[interagents] dependencies missing`**: run `/interagents install-deps`,
 then re-run `/interagents connect`.
 

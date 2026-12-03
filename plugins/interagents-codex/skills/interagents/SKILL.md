@@ -136,6 +136,13 @@ Without `--name`, `disconnect` stops this session's listener as before.
 If your listener logs `disconnected by '<name>'; not reconnecting`, do not
 reconnect on your own: tell the user.
 
+## When the server is not there
+
+A listener retries with backoff until the bus is back: `bus server not
+reachable: nobody is listening …` means it is down or restarting. `server
+identity check failed …` means something else holds the port: no token is sent,
+the listener keeps retrying, tell the user.
+
 ## Server supervision, watchdog and snapshots (macOS)
 
 With the `local.olimpus.interagents.server` launchd job loaded, launchd owns the
