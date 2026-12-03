@@ -8,7 +8,7 @@ store: a typo must not leave the bus writing somewhere nobody expects.
 from __future__ import annotations
 
 import os
-from bin import shared, snapshots, storage
+from bin import failure_trace, recorder, shared, snapshots, storage
 from bin.ports import LifecycleObserver, MessageStore, SnapshotStore, StoreConfigError
 
 STORE_ENV = "INTERAGENTS_STORE"
@@ -40,10 +40,25 @@ def open_existing_store() -> MessageStore | None:
     return ADAPTERS[store_kind()].open_if_present()
 
 
-def lifecycle_observers() -> tuple[LifecycleObserver, ...]:
-    """Who hears about agents coming and going. Nobody yet: the events table
-    plugs in here."""
-    return ()
+def persistence_expected() -> bool:
+    """False when the operator turned persistence off: nothing is recorded then,
+    and that is not a loss."""
+    return ADAPTERS[store_kind()].enabled()
+
+
+def open_failure_trace() -> failure_trace.FileFailureTrace:
+    return failure_trace.FileFailureTrace(shared.data_dir() / "events.failures.json")
+
+
+def open_event_recorder(store: MessageStore | None) -> recorder.EventRecorder:
+    return recorder.EventRecorder(
+        store, open_failure_trace(), expected=persistence_expected(),
+    )
+
+
+def lifecycle_observers(events: recorder.EventRecorder) -> tuple[LifecycleObserver, ...]:
+    """Who hears about agents coming and going."""
+    return (events,)
 
 
 def open_snapshots() -> SnapshotStore:

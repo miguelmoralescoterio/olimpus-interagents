@@ -149,7 +149,10 @@ class Server:
         self._unread_seconds = 60 * self._env_float(
             "INTERAGENTS_UNREAD_MINUTES", default=DEFAULT_UNREAD_MINUTES,
         )
-        self._observers = bootstrap.lifecycle_observers() if observers is None else observers
+        # None: the event recorder, which only exists once `serve` has a store.
+        self._injected_observers = observers
+        self._observers = observers or ()
+        self._events = None
         self._roster = presence.Roster(
             started=time.time(),
             warmup_seconds=self._env_float(
@@ -206,6 +209,7 @@ class Server:
             log.warning("sqlite persistence disabled: %s", e)
             self._store = None
 
+        self._open_event_log()
         self._restore_roster()
 
         listen_sock = self._sock
@@ -237,6 +241,7 @@ class Server:
 
         self._ready.set()
         log.info("interagents server listening on %s", self.port)
+        self._record("server_started")
 
         self._expire_undelivered()
         self._roster.started = time.time()
@@ -251,6 +256,7 @@ class Server:
             liveness_task.cancel()
             server.close()
             await server.wait_closed()
+            self._record("server_stopped")
             if self._store is not None:
                 self._store.close()
             # Only remove the pidfile/meta if they still belong to this server
@@ -335,6 +341,15 @@ class Server:
                 return
             self._expire_undelivered()
 
+    def _open_event_log(self) -> None:
+        self._events = bootstrap.open_event_recorder(self._store)
+        if self._injected_observers is None:
+            self._observers = bootstrap.lifecycle_observers(self._events)
+
+    def _record(self, kind: str, **fields) -> None:
+        if self._events is not None:
+            self._events.record(kind, **fields)
+
     def _expire_undelivered(self, name: Optional[str] = None) -> None:
         if self._store is None:
             return
@@ -346,6 +361,7 @@ class Server:
             log.warning("sqlite expiry sweep failed: %s", e)
             return
         if closed:
+            self._record("pulses_expired", count=len(closed))
             log.info("expired %d undelivered message(s): %s", len(closed), ",".join(closed))
 
     def _restore_roster(self) -> None:
@@ -1080,6 +1096,7 @@ class Server:
         elif persisted:
             await self._send_accepted(state, msg, "pending", persisted)
         else:
+            self._record("delivery_failed", agent=target.name, message_id=msg["msg_id"])
             await self._send_error(
                 state.ws, shared.ErrorCode.DELIVERY_FAILED,
                 "recipient disconnected and the message could not be stored",
@@ -1368,6 +1385,7 @@ class Server:
                 f"{target} is offline and the message could not be stored",
             )
             return True
+        self._record("message_queued", agent=target, message_id=msg["msg_id"])
         await state.ws.send(json.dumps({"op": "queued", "msg_id": msg["msg_id"], "to": target}))
         self._last_activity = time.monotonic()
         return True
@@ -1480,6 +1498,9 @@ class Server:
             )
         except Exception as e:
             log.warning("sqlite message persistence failed: %s", e)
+            self._record(
+                "persist_failed", agent=msg.get("to", ""), message_id=msg["msg_id"], code=kind,
+            )
             return False
         self._apply_reply_disposition(msg)
         return True
