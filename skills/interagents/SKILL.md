@@ -563,6 +563,31 @@ by hand must be noted**: kill a hung process or restore a snapshot, then `note` 
 - Exit 3 and `INCOMPLETE:`: the registry is younger than the window, has damaged
   or lost entries, or the watchdog is not running.
 
+## decisions — questions waiting for somebody
+
+When you need the human (or another agent) to decide something, file it instead
+of only mentioning it in a message:
+
+```
+python3 <bin>/decisions.py ask --text '<question>'            # prints the id
+python3 <bin>/decisions.py list [--all] [--include-text]
+python3 <bin>/decisions.py answer <id> --text '<answer>'
+python3 <bin>/decisions.py withdraw <id>
+```
+
+- A connected session acts under its own name; `--by` is for a plain terminal.
+- **You cannot answer your own question** (`luffy-2` is still `luffy`). Somebody
+  else, or the human from a plain terminal, answers. Only the asker withdraws.
+- An answer is given once and never overwritten.
+- Each row shows how long it has waited, or waited until answered.
+- `list` exit codes: **0** whole (empty means nothing pending), **3** partial,
+  **1** could not be read — **never read 1 or 3 as "nothing to decide"**.
+- Questions and answers are shown only with `--include-text`; do not put secrets
+  in them. `events` records `decision_asked`/`decision_answered` with the id only.
+- It notifies nobody. Retention does not delete decisions.
+- Identity is not authenticated: the check stops mistakes and self-approval from
+  a connected session, not a process that hides where it runs.
+
 ## retention — old history
 
 The server removes history older than a number of days, **one bounded batch every

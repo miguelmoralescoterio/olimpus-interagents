@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Decision inbox, `bin/decisions.py` (OLIMPUSSW-1586, PR7): ask, list, answer
+  once, withdraw, with the time each one waited. Nobody answers their own
+  question. `list` exits 0 whole, 3 partial, 1 unreadable. Additive `decisions`
+  table (rollback = run the previous build); `events` gets the id only.
 - Rescue registry and `bin/rescues.py` (OLIMPUSSW-1586, PR8): server starts (a
   start after an unclean death says so), stops, outages and gaps seen by the
   watchdog, `disconnect --name` and manual notes. `report` exits 1 when the

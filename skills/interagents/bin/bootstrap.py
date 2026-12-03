@@ -8,11 +8,13 @@ store: a typo must not leave the bus writing somewhere nobody expects.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from bin import (
     failure_trace, recorder, rescue_file, rescuelog, shared, snapshots, storage,
 )
 from bin.ports import (
-    LifecycleObserver, MessageStore, RescueLog, SnapshotStore, StoreConfigError,
+    DecisionStore, LifecycleObserver, MessageStore, RescueLog, SnapshotStore,
+    StoreConfigError,
 )
 
 STORE_ENV = "INTERAGENTS_STORE"
@@ -42,6 +44,22 @@ def open_existing_store() -> MessageStore | None:
     """The active store for a reader (a CLI): None when none is enabled or
     present yet, never a new empty one."""
     return ADAPTERS[store_kind()].open_if_present()
+
+
+class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(tz=timezone.utc)
+
+
+def open_decisions() -> DecisionStore | None:
+    """None when persistence is off or there is no database: a CLI must not make
+    an empty one and then report that nothing is pending."""
+    store_kind()
+    return storage.SqliteDecisions.open_if_present()
+
+
+def open_decision_failure_trace() -> failure_trace.FileFailureTrace:
+    return failure_trace.FileFailureTrace(shared.data_dir() / "decisions.failures.json")
 
 
 def persistence_expected() -> bool:
