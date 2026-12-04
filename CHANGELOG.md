@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Codex monitor: its `monitor.log` rotates by size, 25 MB with 3 backups
+  (OLIMPUSSW-1649). It had no limit (197 MB in 3 days). A failed rotation is
+  written to the log and shown by `--status`.
 - Tests: a run in which something ran out of time is reported `NO CONCLUYENTE`
   and exits 75, neither pass nor failure (OLIMPUSSW-1642). Waits and helper
   commands no longer have fixed numbers (`INTERAGENTS_TEST_WAIT_S`, default

@@ -67,4 +67,16 @@ launchctl disable gui/$(id -u)/com.olimpus.interagents.codex-monitor
 
 Use `launchctl enable` with the same target before starting it again.
 
+### Log rotation
+
+Point `StandardOutPath` and `StandardErrorPath` at
+`~/.olimpus/interagents/codex-monitors/<name>/monitor.log`. The monitor rotates
+that file itself at 25 MB and keeps 3 backups (`monitor.log.1` to `.3`), so the
+ceiling is about 100 MB. If the log is anywhere else, or stdout is a terminal,
+nothing is rotated.
+
+A rotation that fails writes `LOG ROTATION FAILED` into the log it could not
+rotate, and `--status` shows `log_rotation=OVERDUE` once it is past twice the
+limit. The running service picks this up only after a restart.
+
 Protocol reference: https://developers.openai.com/es-419/docs/app-server
