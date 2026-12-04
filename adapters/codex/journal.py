@@ -5,6 +5,9 @@ import secrets
 import sqlite3
 import uuid
 
+RETRY_FIRST_S = 5.0
+RETRY_CAP_S = 3600.0
+
 
 class Journal:
     def __init__(self, path, cwd):
@@ -17,6 +20,11 @@ class Journal:
             create table if not exists jobs (
                 id text primary key, status text not null, reply text
             );
+            create table if not exists retries (
+                id text primary key, tries integer not null,
+                refused integer not null, next_at real not null
+            );
+            create table if not exists replies (id text primary key, made_at real not null);
         """)
         if self.get("cwd") not in (None, cwd):
             self.db.close()
@@ -40,6 +48,32 @@ class Journal:
 
     def job(self, message_id):
         return self.db.execute("select * from jobs where id=?", (message_id,)).fetchone()
+
+    def stamp_reply(self, message_id, now):
+        with self.db:
+            self.db.execute("insert or ignore into replies values (?,?)", (message_id, now))
+
+    def made_at(self, message_id):
+        """When the reply was produced; None for one from before this was kept."""
+        row = self.db.execute("select made_at from replies where id=?", (message_id,)).fetchone()
+        return row[0] if row else None
+
+    def due(self, message_id, now):
+        row = self.db.execute("select next_at from retries where id=?", (message_id,)).fetchone()
+        return row is None or now >= row[0]
+
+    def postpone(self, message_id, now, refused):
+        """Space out the next try, doubling up to a cap. Returns how many tries
+        so far the bus refused because nobody has that name."""
+        row = self.db.execute(
+            "select tries, refused from retries where id=?", (message_id,)).fetchone()
+        tries, total = (row["tries"] + 1, row["refused"]) if row else (1, 0)
+        total += refused
+        wait = min(RETRY_FIRST_S * 2 ** min(tries - 1, 20), RETRY_CAP_S)
+        with self.db:
+            self.db.execute("insert or replace into retries values (?,?,?,?)",
+                            (message_id, tries, total, now + wait))
+        return total
 
     def save(self, message_id, status, reply=None):
         with self.db:
