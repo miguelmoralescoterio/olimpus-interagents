@@ -49,10 +49,17 @@ _CYCLE_CODES = frozenset(
 )
 for _kind in ("history_purge", "event_purge", "manual_purge"):
     KINDS[_kind] = (("code",), _CYCLE_CODES)  # the one place their codes are set
-PURGE_KINDS = frozenset({"purge_deleted", "history_purge", "event_purge", "manual_purge"})
+SWEEP_STARTED = "started"
+# What the sweep of `clients/` reports: removed per type, then what it kept.
+CLIENT_COUNTS = ("cursor", "lock", "session", "identity", "kept", "unverifiable",
+                 "reused", "failed")
+KINDS["clients_sweep"] = (("code", "detail"), frozenset({SWEEP_STARTED, PURGE_OK, PURGE_FAILED}))
+# For these a count of 0 is a measured result.
+PURGE_KINDS = frozenset(
+    {"purge_deleted", "history_purge", "event_purge", "manual_purge", "clients_sweep"})
 
 HISTORY_TABLES = ("messages", "message_deliveries", "inbox", "sessions")
-_TABLE = "|".join((*HISTORY_TABLES, "events"))
+_TABLE = "|".join((*HISTORY_TABLES, "events", *CLIENT_COUNTS))
 _DETAIL = re.compile(rf"(?:{_TABLE})=\d{{1,12}}(?:,(?:{_TABLE})=\d{{1,12}})*")
 _CUTOFF = re.compile(r"\d{4}-\d\d-\d\d(?:T[0-9:.]+(?:\+\d\d:\d\d)?)?")
 

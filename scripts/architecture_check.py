@@ -48,6 +48,7 @@ LAYERS = {
     "spawn": 1,
     "storage": 1,
     "bootstrap": 2,
+    "clientsweep": 2,
     "client": 2,
     "disconnect": 2,
     "interagents": 2,

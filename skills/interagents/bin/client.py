@@ -106,7 +106,8 @@ def _delete_session_state(ppid: int) -> None:
     """Best-effort cleanup of `.session` on graceful exit. SIGKILL bypasses
     atexit; helpers handle that case via the `unknown_peer` path.
 
-    Note: the `.lock` file is intentionally NOT unlinked. flock is fd-scoped
+    Note: the `.lock` file is NOT unlinked here (`clientsweep` does it, only for
+    a dead key and holding the lock). flock is fd-scoped
     and the kernel releases it when the process dies; the file can stay on
     disk indefinitely. Unlinking it would create a TOCTOU window where a
     new client's flock applies to a different inode than another concurrent
@@ -167,15 +168,27 @@ def _acquire_ppid_lock(ppid: int) -> Optional[int]:
     """Return an open fd holding an exclusive lock for this ppid, or None if already held."""
     shared.secure_dir(shared.clients_dir())
     lock_path = shared.client_lock_path(ppid)
-    fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except OSError as e:
+    while True:
+        fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            os.close(fd)
+            if e.errno in (errno.EAGAIN, errno.EACCES):
+                return None
+            raise
+        # The sweep of `clients/` may have deleted the file between open and
+        # lock: a lock on an unlinked inode would exclude nobody.
+        if _is_the_file_at(fd, lock_path):
+            return fd
         os.close(fd)
-        if e.errno in (errno.EAGAIN, errno.EACCES):
-            return None
-        raise
+
+
+def _is_the_file_at(fd: int, path: Path) -> bool:
+    try:
+        return os.fstat(fd).st_ino == os.stat(path).st_ino
+    except FileNotFoundError:
+        return False
 
 
 def _read_existing_session_state(ppid: int) -> Optional[dict]:
