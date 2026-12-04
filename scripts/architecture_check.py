@@ -64,7 +64,7 @@ LAYERS = {
     "watchdog": 3,
     "loop": 4,
 }
-ADAPTER_MODULES = frozenset({"adapters", "journal", "monitor", "rpc"})
+ADAPTER_MODULES = frozenset({"adapters", "journal", "logrotate", "monitor", "rpc"})
 RESTRICTED_LIBRARIES = {
     "sqlite3": frozenset({"snapshots", "storage"}),
     "websockets": frozenset({"client", "disconnect", "list", "send", "server", "watchdog"}),

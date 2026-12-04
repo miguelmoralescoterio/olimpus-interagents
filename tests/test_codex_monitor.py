@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bin import storage
+from tests.waiting import wait_until_async
 
 ADAPTER = Path(__file__).resolve().parents[1] / "adapters/codex/monitor.py"
 spec = importlib.util.spec_from_file_location("codex_monitor", ADAPTER)
@@ -226,3 +227,56 @@ async def test_thread_with_prior_work_is_not_silently_replaced(bridge):
     with pytest.raises(RuntimeError, match="resume rejected"):
         await bridge.initialize_thread()
     bridge.rpc.request.assert_awaited_once()
+
+
+async def test_the_log_is_checked_again_and_again(bridge, monkeypatch):
+    monkeypatch.setattr(monitor.logrotate, "CHECK_SECONDS", 0)
+    checks = []
+    task = asyncio.create_task(bridge.rotate_log(SimpleNamespace(check=lambda: checks.append(1))))
+
+    await wait_until_async(lambda: len(checks) >= 3, "the log was not checked three times")
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert task.cancelled()
+
+
+async def test_the_service_rotates_its_own_log_while_it_runs_and_no_longer(
+        tmp_data_dir, tmp_path, monkeypatch):
+    seen = SimpleNamespace(paths=[], checks=0, tasks=[])
+
+    class _Rotator:
+        def __init__(self, path):
+            seen.paths.append(path)
+
+        def check(self):
+            seen.checks += 1
+            seen.tasks.append(asyncio.current_task())
+
+    async def _until_checked(self):
+        await wait_until_async(lambda: seen.checks, "the log was never checked")
+
+    monkeypatch.setattr(monitor.logrotate, "LogRotator", _Rotator)
+    monkeypatch.setattr(monitor.Monitor, "run", _until_checked)
+    journal = monitor.Journal(tmp_path / "journal.sqlite3", str(tmp_path))
+    args = SimpleNamespace(name="codex-test", port=9474, codex="codex", allow_peer=[],
+                           turn_timeout=60)
+
+    await monitor.serve(args, journal)
+    await asyncio.gather(*seen.tasks, return_exceptions=True)
+    journal.db.close()
+
+    assert seen.paths == [monitor.monitor_dir("codex-test") / "monitor.log"]
+    assert seen.tasks[0].cancelled()
+
+
+def test_status_reports_the_size_of_the_log(tmp_data_dir, tmp_path, monkeypatch, capsys):
+    log = monitor.monitor_dir("codex-test") / "monitor.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("one line\n")
+    monkeypatch.setattr(monitor.sys, "argv", [
+        "monitor.py", "--cwd", str(tmp_path), "--name", "codex-test", "--status"])
+
+    monitor.main()
+
+    assert capsys.readouterr().out.splitlines() == ["log_bytes=9", "not started"]

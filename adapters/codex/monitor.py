@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path.home() / ".olimpus/interagents/venv/bin/python"
+# Where the launchd job sends stdout and stderr (see README).
+LOG_NAME = "monitor.log"
 if not os.environ.get("INTERAGENTS_NO_REEXEC") and RUNTIME.exists() and Path(sys.prefix) != RUNTIME.parent.parent:
     os.execv(str(RUNTIME), [str(RUNTIME), *sys.argv])
 sys.path.insert(0, str(ROOT / "skills/interagents"))
@@ -24,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bin import client, send, shared, storage
 from journal import Journal
+import logrotate
 from rpc import CodexRPC
 
 INSTRUCTIONS = """You receive requests from authenticated local Interagents peers.
@@ -212,6 +215,12 @@ class Monitor:
         self.journal.set("thread_id", result["thread"]["id"])
         print(f"[codex-monitor] name={self.args.name} thread={result['thread']['id']} cwd={self.args.cwd}", flush=True)
 
+    async def rotate_log(self, rotator):
+        # Its own task: `work` can sit inside one Codex turn for half an hour.
+        while True:
+            rotator.check()
+            await asyncio.sleep(logrotate.CHECK_SECONDS)
+
     async def run(self):
         await self.rpc.start()
         await self.initialize_thread()
@@ -230,14 +239,21 @@ class Monitor:
 async def serve(args, journal):
     rpc = CodexRPC(args.codex)
     monitor = Monitor(args, journal, rpc)
+    rotation = asyncio.create_task(monitor.rotate_log(
+        logrotate.LogRotator(monitor_dir(args.name) / LOG_NAME)))
     task = asyncio.current_task()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
     try:
         await monitor.run()
     finally:
+        rotation.cancel()
         await rpc.close()
         monitor.db.close()
+
+
+def monitor_dir(name):
+    return shared.data_dir() / "codex-monitors" / name
 
 
 def main():
@@ -258,9 +274,11 @@ def main():
         parser.error("cwd must be a directory and timeout positive")
     if not storage.sqlite_enabled():
         parser.error("The durable monitor requires Interagents SQLite persistence")
-    directory = shared.data_dir() / "codex-monitors" / args.name
+    directory = monitor_dir(args.name)
     shared.secure_dir(directory)
     if args.status:
+        for line in logrotate.status_lines(directory / LOG_NAME):
+            print(line)
         import sqlite3
         path = directory / "monitor.sqlite3"
         if not path.exists():
