@@ -391,6 +391,22 @@ async def test_a_reply_whose_request_is_gone_ends_instead_of_waiting_for_ever(br
     assert bridge.unsent_replies({row["id"]}) == []
 
 
+async def test_a_pending_reply_is_sent_after_the_monitor_gets_a_new_session(bridge, persisted_send):
+    # The request was delivered to the old session, so only the journal still knows it.
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: pendiente")
+    bridge.listener.session_id = "session-after-restart"
+    bridge.listener._ever_connected = True
+
+    working = asyncio.create_task(bridge.work())
+    for _ in range(20):  # bounded turns of the loop, no clock involved
+        await asyncio.sleep(0)
+    working.cancel()
+
+    assert [c.args[0].text for c in persisted_send.await_args_list] == [
+        "answer: [reply-to:request-1] pendiente"]
+
+
 def test_a_reply_keeps_the_date_it_was_first_produced(bridge):
     bridge.journal.stamp_reply("request-1", 100.0)
     bridge.journal.stamp_reply("request-1", 200.0)
