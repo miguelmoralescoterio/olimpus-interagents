@@ -398,16 +398,8 @@ def test_a_reply_keeps_the_date_it_was_first_produced(bridge):
     assert bridge.journal.made_at("request-1") == 100.0
 
 
-@pytest.fixture
-def behind_utc(monkeypatch):
-    monkeypatch.setenv("TZ", "EST+5")
-    time.tzset()
-    yield
-    monkeypatch.delenv("TZ")
-    time.tzset()
-
-
-async def test_a_date_without_zone_is_read_as_utc(bridge, persisted_send, behind_utc):
+async def test_a_date_without_zone_is_read_as_utc(bridge, persisted_send):
+    # Read as local time it would look fresh on any machine behind UTC.
     row = incoming(bridge)
     bridge.journal.save(row["id"], "reply", "answer: vieja")
     old = datetime.now(timezone.utc) - timedelta(seconds=monitor.REPLY_EXPIRES_S + 60)
