@@ -17,6 +17,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Codex monitor: replies go to the sender's name, not its session id
+  (OLIMPUSSW-1651). A reply to an ended session was retried every 5 s for ever.
+  Retries now back off; a name nobody has, and a reply older than 4 h, end as
+  `undeliverable`.
 - Codex monitor: its `monitor.log` rotates by size, 5 MB with 3 backups
   (OLIMPUSSW-1649). It had no limit (197 MB in 3 days). A failed rotation is
   written to the log and shown by `--status`.

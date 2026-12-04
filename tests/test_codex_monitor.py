@@ -2,7 +2,9 @@
 
 import asyncio
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 import importlib.util
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -33,7 +35,8 @@ def bridge(tmp_data_dir, tmp_path):
 def incoming(bridge, text="Revisa el código", message_id="request-1"):
     storage.store_message(
         bridge.db, message_id=message_id, kind="direct", from_session_id="peer-id",
-        from_name="milk", from_agent="claude", text=text, created_at="2026-09-20",
+        from_name="milk", from_agent="claude", text=text,
+        created_at=datetime.now(timezone.utc).isoformat(),
         recipients=[bridge.listener.session_id],
     )
     return storage.get_message(bridge.db, message_id=message_id)
@@ -60,7 +63,7 @@ async def test_request_executes_once_and_reply_is_correlated(bridge, persisted_s
     await bridge.process(row)
     bridge.rpc.run_turn.assert_awaited_once()
     sent = persisted_send.call_args.args[0]
-    assert (sent.to, sent.in_reply_to_message_id, sent.text) == ("peer-id", "request-1", "answer: [reply-to:request-1] Listo"), "Reply must return to the original peer and request"
+    assert (sent.to, sent.in_reply_to_message_id, sent.text) == ("milk", "request-1", "answer: [reply-to:request-1] Listo"), "Reply must return to the asking agent and request"
     assert bridge.journal.job(row["id"])["status"] == "done", "Only acknowledged replies complete the job"
 
 
@@ -280,3 +283,195 @@ def test_status_reports_the_size_of_the_log(tmp_data_dir, tmp_path, monkeypatch,
     monitor.main()
 
     assert capsys.readouterr().out.splitlines() == ["log_bytes=9", "not started"]
+
+
+class _Clock:
+    def __init__(self):
+        self.now = time.time()
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(bridge):
+    bridge.clock = _Clock()
+    return bridge.clock
+
+
+@pytest.fixture
+def refusing_bus(monkeypatch):
+    """A bus that turns every send down with `code`."""
+    def _install(code):
+        async def send(args):
+            args.error_code = code
+            return 1
+        sender = AsyncMock(side_effect=send)
+        monkeypatch.setattr(monitor.send, "_run", sender)
+        return sender
+    return _install
+
+
+async def test_the_reply_is_addressed_to_the_senders_name(bridge, persisted_send):
+    await bridge.process(incoming(bridge))
+
+    assert persisted_send.call_args.args[0].to == "milk"
+
+
+async def test_a_request_with_no_sender_name_falls_back_to_its_session(bridge, persisted_send):
+    row = incoming(bridge)
+
+    await bridge.process({**dict(row), "from_name": ""})
+
+    assert persisted_send.call_args.args[0].to == "peer-id"
+
+
+async def test_a_failed_reply_waits_longer_each_time_up_to_an_hour(bridge, refusing_bus, clock):
+    sender = refusing_bus("rate_limited")
+    row = incoming(bridge)
+    await bridge.process(row)
+    waits = []
+    for _try in range(12):
+        before, start = sender.await_count, clock.now
+        for _step in range(1000):  # an hour is 720 steps
+            clock.now += 5
+            await bridge.process(row)
+            if sender.await_count != before:
+                break
+        waits.append(clock.now - start)
+
+    assert waits == [5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600]
+    assert bridge.journal.job(row["id"])["status"] == "reply", "A busy bus is not a lost name"
+
+
+async def test_a_reply_nobody_is_due_to_get_yet_is_not_sent(bridge, refusing_bus, clock):
+    sender = refusing_bus("unknown_peer")
+    row = incoming(bridge)
+    await bridge.process(row)
+    clock.now += 4.9
+    await bridge.process(row)
+
+    assert sender.await_count == 1
+
+
+@pytest.mark.parametrize("code", ["unknown_peer", "ambiguous"])
+async def test_a_reply_to_a_name_nobody_has_ends_as_undeliverable(
+        bridge, refusing_bus, clock, capsys, code):
+    sender = refusing_bus(code)
+    row = incoming(bridge)
+    await bridge.process(row)
+    states = []
+    for _try in range(monitor.GIVE_UP_AFTER + 3):
+        states.append(bridge.journal.job(row["id"])["status"])
+        # Straight to the next try, well inside the reply's lifetime.
+        clock.now = bridge.journal.db.execute("select next_at from retries").fetchone()[0]
+        await bridge.process(row)
+
+    assert sender.await_count == monitor.GIVE_UP_AFTER
+    assert states.count("reply") == monitor.GIVE_UP_AFTER - 1
+    bridge.rpc.run_turn.assert_awaited_once()
+    job = bridge.journal.job(row["id"])
+    assert (job["status"], job["reply"]) == ("undeliverable", "answer: [reply-to:request-1] Listo")
+    delivery = bridge.db.execute(
+        "select disposition, failure_reason from message_deliveries").fetchone()
+    assert tuple(delivery) == ("failed", "no agent with the sender's name")
+    assert capsys.readouterr().out.count("undeliverable msg=request-1") == 1
+
+
+async def test_a_reply_whose_request_is_gone_ends_instead_of_waiting_for_ever(bridge, capsys):
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: aún por enviar")
+    bridge.journal.save("forgotten", "reply", "answer: tarde")
+
+    waiting = bridge.unsent_replies(set())
+
+    assert [r["id"] for r in waiting] == [row["id"]]
+    assert bridge.journal.job("forgotten")["status"] == "undeliverable"
+    assert "msg=forgotten: the request is no longer stored" in capsys.readouterr().out
+    assert bridge.unsent_replies({row["id"]}) == []
+
+
+async def test_a_pending_reply_is_sent_after_the_monitor_gets_a_new_session(bridge, persisted_send):
+    # The request was delivered to the old session, so only the journal still knows it.
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: pendiente")
+    bridge.listener.session_id = "session-after-restart"
+    bridge.listener._ever_connected = True
+
+    working = asyncio.create_task(bridge.work())
+    for _ in range(20):  # bounded turns of the loop, no clock involved
+        await asyncio.sleep(0)
+    working.cancel()
+
+    assert [c.args[0].text for c in persisted_send.await_args_list] == [
+        "answer: [reply-to:request-1] pendiente"]
+
+
+def test_a_reply_keeps_the_date_it_was_first_produced(bridge):
+    bridge.journal.stamp_reply("request-1", 100.0)
+    bridge.journal.stamp_reply("request-1", 200.0)
+
+    assert bridge.journal.made_at("request-1") == 100.0
+
+
+async def test_a_date_without_zone_is_read_as_utc(bridge, persisted_send):
+    # Read as local time it would look fresh on any machine behind UTC.
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: vieja")
+    old = datetime.now(timezone.utc) - timedelta(seconds=monitor.REPLY_EXPIRES_S + 60)
+
+    await bridge.process({**dict(row), "created_at": old.replace(tzinfo=None).isoformat()})
+
+    persisted_send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("age, sends, status", [
+    (monitor.REPLY_EXPIRES_S - 1, 2, "reply"),
+    (monitor.REPLY_EXPIRES_S, 1, "undeliverable"),
+])
+async def test_an_old_reply_is_closed_instead_of_sent(
+        bridge, refusing_bus, clock, capsys, age, sends, status):
+    sender = refusing_bus("rate_limited")
+    row = incoming(bridge)
+    produced = clock.now
+    await bridge.process(row)
+    clock.now = produced + age
+    await bridge.process(row)
+
+    assert (sender.await_count, bridge.journal.job(row["id"])["status"]) == (sends, status)
+    assert ("reply older than 4 h" in capsys.readouterr().out) is (status == "undeliverable")
+
+
+@pytest.mark.parametrize("created_at", ["2026-09-20T10:00:00+00:00", "2026-09-20"])
+async def test_a_reply_stuck_since_before_replies_were_dated_is_never_sent(
+        bridge, persisted_send, created_at):
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: de hace semanas")
+
+    await bridge.process({**dict(row), "created_at": created_at})
+
+    persisted_send.assert_not_awaited()
+    assert bridge.journal.job(row["id"])["status"] == "undeliverable"
+    delivery = bridge.db.execute(
+        "select disposition, failure_reason from message_deliveries").fetchone()
+    assert tuple(delivery) == ("failed", "reply older than 4 h")
+
+
+async def test_an_old_request_processed_now_still_gets_its_reply(bridge, persisted_send):
+    row = incoming(bridge)
+
+    await bridge.process({**dict(row), "created_at": "2026-09-20T10:00:00+00:00"})
+
+    persisted_send.assert_awaited_once()
+    assert bridge.journal.job(row["id"])["status"] == "done"
+
+
+async def test_a_reply_already_sent_is_closed_as_done_however_old(bridge, persisted_send, clock):
+    row = incoming(bridge)
+    await bridge.process(row)
+    bridge.journal.save(row["id"], "reply", "answer: [reply-to:request-1] Listo")
+    clock.now += 10 * monitor.REPLY_EXPIRES_S
+
+    await bridge.process(row)
+
+    assert bridge.journal.job(row["id"])["status"] == "done"

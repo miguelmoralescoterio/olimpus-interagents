@@ -43,8 +43,14 @@ durable error reply for the next start. The default timeout is 1800 seconds.
 
 After a crash, an uncertain execution is reported and never automatically
 repeated. Review the saved Codex conversation before re-sending the task.
-Replies queued for an offline sender remain pending until that same sender
-session reconnects. Direct-message recovery on legacy buses uses the current
+A reply goes to the sender's name, not to the session that asked: if that
+session ended, the bus keeps the reply for the next one with the name. A send
+that fails is retried with a doubling wait, from 5 s up to 1 h. After 12
+refusals because no agent has the name, the job ends as `undeliverable` (see
+`--status`); its text stays in the journal. A job whose request is no longer
+stored ends the same way, and so does a reply more than 4 h old: it is never
+sent. A reply the bus accepted before that may still arrive later, within the
+bus's own 24 h replay window. Direct-message recovery on legacy buses uses the current
 JSONL file: messages lost across log rotation or broadcasts missed while
 disconnected are not guaranteed to recover. This is not exactly-once delivery.
 

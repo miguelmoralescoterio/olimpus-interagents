@@ -98,7 +98,7 @@ async def _run(args) -> int:
         if not args.all:
             payload["to"] = args.to
         await ws.send(json.dumps(payload))
-        return await _report_outcome(ws, acks_supported(welcome))
+        return await _report_outcome(ws, acks_supported(welcome), args)
     finally:
         await ws.close()
 
@@ -126,7 +126,7 @@ async def _next_outcome(ws, timeout: float) -> dict | None:
 OUTCOME_OPS = ("accepted", "queued", "error")
 
 
-async def _report_outcome(ws, acks: bool) -> int:
+async def _report_outcome(ws, acks: bool, args=None) -> int:
     """A server that supports `accepted` always answers, so silence means the
     delivery is unknown and is reported as a failure. A legacy server answers
     only on failure, so silence there keeps meaning success."""
@@ -138,6 +138,9 @@ async def _report_outcome(ws, acks: bool) -> int:
                   "delivery status unknown", file=sys.stderr)
             return 1
         return 0
+    if args is not None and frame["op"] == "error":
+        # For callers that run `_run` in process and must tell refusals apart.
+        args.error_code = frame.get("code", "")
     code, out, err = describe_outcome(frame)
     if out:
         print(out)
