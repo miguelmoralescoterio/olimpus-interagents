@@ -572,10 +572,10 @@ def test_the_list_command_words_each_way_of_not_receiving():
     lines = list_cli._warnings({"receive_checked": True, "cannot_receive": [
         {"name": n, "state": s, "waiting": 3, "since": PAST}
         for n, s in (("a", "no_monitor"), ("b", "ended"), ("c", "unconfirmed"))
-    ]})
+    ]}, holders=({"a": [41]}, True))
 
     assert [line.split(";")[0] for line in lines] == [
-        "NO RECIBE: a (proceso vivo, sin monitor)",
+        "NO RECIBE: a (proceso vivo, sin monitor, PID 41)",
         "NO RECIBE: c (conectado pero no confirma)",
         "SESIÓN TERMINADA: b (su sesión terminó)"]
     assert all("3 mensajes" in line for line in lines)
@@ -644,8 +644,9 @@ async def test_a_deaf_agent_is_reported_and_a_ghost_is_not_shown_as_one(buses): 
 
     assert listing["processes_checked"] is True
     assert [line.split(";")[0] for line in list_cli._warnings(
-        {k: v for k, v in listing.items() if k != "missing"})] == [
-        "NO RECIBE: luffy (proceso vivo, sin monitor)",
+        {k: v for k, v in listing.items() if k != "missing"},
+        holders=identity.live_holders())] == [
+        f"NO RECIBE: luffy (proceso vivo, sin monitor, PID {os.getpid()})",
         "SIN DATOS: 2 nombres sin actividad en 7 días tienen 2 mensajes esperando",
     ]
 

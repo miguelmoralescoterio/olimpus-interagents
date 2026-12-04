@@ -25,7 +25,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 import websockets
 
-from bin import shared, discover
+from bin import shared, discover, identity
 
 # The listing arrived but may not be everybody. Not 0, so a script cannot take it
 # for the whole picture; not 2, which argparse uses for a bad command line.
@@ -42,16 +42,35 @@ _NOT_DEAF = {
     "unknown": ("NO SE SABE", "sin proceso conocido"),
 }
 _STALE = "stale"
+# What identity.live_holders() returns: pids per name, and whether it saw them all.
+_Holders = tuple[dict[str, list[int]], bool]
 
 
 def _owed(entry: dict) -> str:
     return f"{entry['waiting']} mensajes esperando desde hace {_format_since(entry['since'])}"
 
 
-def _deaf_lines(entries: list[dict]) -> list[str]:
+def _backing(name: str, holders: _Holders) -> str:
+    """The pids behind «proceso vivo», so the claim can be checked with `ps -p`."""
+    by_name, complete = holders
+    pids = by_name.get(name)
+    if not pids:
+        return "ya no encuentro ese proceso" if complete else "NO PUDE comprobar con qué PID"
+    found = f"PID{'s' if len(pids) > 1 else ''} {', '.join(map(str, pids))}"
+    return found if complete else f"{found}, puede haber otros sin comprobar"
+
+
+def _why_deaf(entry: dict, holders: _Holders) -> str:
+    why = _DEAF.get(entry["state"], entry["state"])
+    if entry["state"] != "no_monitor":
+        return why
+    return f"{why}, {_backing(entry['name'], holders)}"
+
+
+def _deaf_lines(entries: list[dict], holders: _Holders) -> list[str]:
     # A state this build does not know is shown as deaf rather than dropped.
     return [
-        f"NO RECIBE: {e['name']} ({_DEAF.get(e['state'], e['state'])}); {_owed(e)}"
+        f"NO RECIBE: {e['name']} ({_why_deaf(e, holders)}); {_owed(e)}"
         for e in entries if e["state"] not in _NOT_DEAF and e["state"] != _STALE
     ]
 
@@ -72,7 +91,9 @@ def _absent_lines(entries: list[dict], show_stale: bool) -> list[str]:
     return lines
 
 
-def _warnings(resp: dict, show_stale: bool = False) -> list[str]:
+def _warnings(
+    resp: dict, show_stale: bool = False, holders: _Holders = ({}, False),
+) -> list[str]:
     """What the table cannot say by itself. Printed to stderr: scripts read the
     first column of stdout as agent names."""
     lines = []
@@ -85,7 +106,7 @@ def _warnings(resp: dict, show_stale: bool = False) -> list[str]:
     if resp.get("warming_up"):
         lines.append("PARCIAL: el servidor acaba de arrancar; pueden faltar agentes")
     entries = resp.get("cannot_receive") or []
-    lines += _deaf_lines(entries)
+    lines += _deaf_lines(entries, holders)
     if resp.get("receive_checked") is False:
         lines.append("NO PUDE comprobar quién no está recibiendo")
     for s in resp.get("sessions", []):
@@ -217,7 +238,7 @@ async def _run(args) -> int:
             print("NO PUDE comprobar quién no está recibiendo: el servidor es de una "
                   "versión anterior", file=sys.stderr)
         sys.stdout.flush()
-        for line in _warnings(resp, getattr(args, "all", False)):
+        for line in _warnings(resp, getattr(args, "all", False), identity.live_holders()):
             print(line, file=sys.stderr)
     finally:
         await ws.close()
