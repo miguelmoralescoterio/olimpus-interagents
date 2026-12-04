@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- `list` no longer reports an agent that already got its welcome as missing
+  (OLIMPUSSW-1653): the roster records the return before the first await of the
+  handshake, not after `welcome` and `peer_joined` are sent.
 - Codex monitor: replies go to the sender's name, not its session id
   (OLIMPUSSW-1651). A reply to an ended session was retried every 5 s for ever.
   Retries now back off; a name nobody has, and a reply older than 4 h, end as

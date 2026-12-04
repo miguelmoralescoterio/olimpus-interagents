@@ -336,6 +336,37 @@ class TestPartialListing:
         assert [s["name"] for s in short["sessions"]] == ["milk"]
         assert (again["partial"], again["missing"]) == (False, [])
 
+    async def test_an_agent_that_got_its_welcome_is_not_listed_as_missing(self, buses):
+        """The welcome is the only signal a client has; `list` must agree with it
+        even while the server is still announcing the return to the others."""
+        srv, port, token = await buses()
+        milk, _, _ = await _agent(port, token, "milk")
+        kanon, _, _ = await _agent(port, token, "kanon")
+        await kanon.close()
+        await _gone(srv, "kanon")
+        announcing, release = asyncio.Event(), asyncio.Event()
+        broadcast = srv._broadcast_event
+
+        async def held_announcement(event, exclude=None):
+            if event.get("op") == "peer_joined":
+                announcing.set()
+                await release.wait()
+            await broadcast(event, exclude=exclude)
+
+        srv._broadcast_event = held_announcement
+        back, _, welcome = await _agent(port, token, "kanon")
+        await announcing.wait()
+        listing = await _listing(milk)
+        release.set()
+        await back.close()
+        await milk.close()
+
+        assert welcome["op"] == "welcome", "kanon was let back in"
+        assert [s["name"] for s in listing["sessions"]] == ["milk", "kanon"]
+        assert (listing["partial"], listing["missing"]) == (False, []), (
+            "an agent with a welcome is reported as dropped"
+        )
+
     async def test_saying_bye_leaves_the_listing_whole_during_the_grace(self, buses):
         srv, port, token = await buses()
         milk, _, _ = await _agent(port, token, "milk")
