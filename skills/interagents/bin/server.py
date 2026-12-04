@@ -762,6 +762,11 @@ class Server:
             code, message, extras = reject
             await self._send_error(ws, code, message, **extras)
             return None
+        # Before any await: from here on `list` already sees the session in the
+        # registry, so the roster has to count it as back too, or a listing served
+        # while the welcome or peer_joined is in flight reports it as missing.
+        self._persist_session(state)
+        self._agent_joined(state)
         if old_ws_to_close is not None:
             try:
                 await old_ws_to_close.close(code=4000, reason="replaced")
@@ -775,8 +780,6 @@ class Server:
         }))
         await self._broadcast_event({"op": "peer_joined", "session_id": sid, "name": name},
                                     exclude=sid)
-        self._persist_session(state)
-        self._agent_joined(state)
         self._catch_up_broadcasts(state)
         if state.role == shared.Role.AGENT:
             self._expire_undelivered(state.name)
