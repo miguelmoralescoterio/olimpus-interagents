@@ -6,6 +6,7 @@ import asyncio
 import subprocess
 import sys
 
+import psutil
 import pytest
 
 from tests.waiting import WaitTimedOut, has_died, run_child, wait_until, wait_until_async
@@ -57,8 +58,10 @@ def test_a_killed_child_counts_as_dead_before_and_after_it_is_reaped():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     alive_before = has_died(child.pid)
     child.kill()
-    # Nobody has reaped it yet, so what is found is the zombie.
-    as_zombie = wait_until(lambda: has_died(child.pid), "the child did not die")
+    # Nobody has reaped it yet, so what is left is the zombie.
+    process = psutil.Process(child.pid)
+    wait_until(lambda: process.status() == psutil.STATUS_ZOMBIE, "the child did not die")
+    as_zombie = has_died(child.pid)
     child.wait()
 
     assert (alive_before, as_zombie, has_died(child.pid)) == (False, True, True)
