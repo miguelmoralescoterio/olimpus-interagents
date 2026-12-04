@@ -486,7 +486,7 @@ async def test_a_request_nobody_started_on_within_the_limit_is_not_run(
     bridge.db.execute("update messages set created_at=? where id=?", (old.isoformat(), row["id"]))
     bridge.db.commit()
     if journaled:
-        bridge.journal.save(row["id"], "reply", "answer: pendiente")
+        bridge.journal.save(row["id"], "running")
     bridge.listener._ever_connected = True
     processed = []
 

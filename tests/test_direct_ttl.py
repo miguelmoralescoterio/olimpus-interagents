@@ -104,8 +104,12 @@ def test_lapsing_writes_nothing(db):
 def test_a_stored_expiry_rules_over_the_age_limit(db):
     _direct(db, "long-pulse", at=_ago(timedelta(days=2)),
             expires_at=(NOW + SECOND).isoformat())
+    _direct(db, "short-pulse", at=_ago(SECOND), expires_at=_ago(SECOND))
 
     assert _replayed(db) == ["fresh", "long-pulse"]
+    assert _drained(db, "new") == ["fresh", "long-pulse"]
+    states = _inbox_states(db)
+    assert (states["long-pulse"], states["short-pulse"]) == ("accepted", "expired")
 
 
 def test_an_old_broadcast_is_still_drained(db):
