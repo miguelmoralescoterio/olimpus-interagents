@@ -11,10 +11,11 @@ import os
 from pathlib import Path
 import sys
 
-# Worst measured rate (OLIMPUSSW-1649): 2.69 M lines of ~77 B in 3 days, about
-# 65 MB a day. Three backups of 25 MB keep at least one such day (11 days at
-# the steady 8.6 MB a day) under a ceiling of 100 MB.
-MAX_BYTES = 25 * 1024 * 1024
+# Sized for the normal log, not for the flood of OLIMPUSSW-1649 (197 MB in 3
+# days), where 99% was one retry error with its own fix. Without that line the
+# measured sample is about 1% of the volume, well under 1 MB a day: weeks per
+# 5 MB file. A flood still stays under 20 MB, keeping a few hours of it.
+MAX_BYTES = 5 * 1024 * 1024
 BACKUPS = 3
 CHECK_SECONDS = 60.0
 # A failing rotation says so again every time the log grows by this share.

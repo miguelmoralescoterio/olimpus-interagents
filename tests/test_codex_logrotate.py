@@ -64,6 +64,17 @@ def test_writing_goes_on_in_a_fresh_private_file(log):
     assert log.path.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_log_truncated_by_hand_after_rotating_is_written_from_the_start(log):
+    rotator = _rotator(log)
+    log.write(BIG)
+    rotator.check()
+    log.write("before\n")
+    os.truncate(log.path, 0)
+    log.write("after\n")
+
+    assert _read(log) == "after\n"
+
+
 def test_only_the_declared_number_of_backups_is_kept(log):
     rotator = _rotator(log, backups=2)
     for turn in ("first", "second", "third"):
@@ -154,8 +165,12 @@ def test_a_log_that_cannot_even_take_the_warning_does_not_stop_the_monitor(log, 
         raise OSError(28, "no space")
 
     monkeypatch.setattr(logrotate.os, "write", _full)
+    try:
+        outcome = rotator.check()
+    except OSError as error:
+        outcome = error
 
-    assert rotator.check() is False
+    assert outcome is False
 
 
 @pytest.mark.parametrize("size, lines", [

@@ -17,7 +17,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
-- Codex monitor: its `monitor.log` rotates by size, 25 MB with 3 backups
+- Codex monitor: its `monitor.log` rotates by size, 5 MB with 3 backups
   (OLIMPUSSW-1649). It had no limit (197 MB in 3 days). A failed rotation is
   written to the log and shown by `--status`.
 - Tests: a run in which something ran out of time is reported `NO CONCLUYENTE`

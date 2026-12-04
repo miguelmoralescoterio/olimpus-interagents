@@ -71,8 +71,8 @@ Use `launchctl enable` with the same target before starting it again.
 
 Point `StandardOutPath` and `StandardErrorPath` at
 `~/.olimpus/interagents/codex-monitors/<name>/monitor.log`. The monitor rotates
-that file itself at 25 MB and keeps 3 backups (`monitor.log.1` to `.3`), so the
-ceiling is about 100 MB. If the log is anywhere else, or stdout is a terminal,
+that file itself at 5 MB and keeps 3 backups (`monitor.log.1` to `.3`), so the
+ceiling is about 20 MB. If the log is anywhere else, or stdout is a terminal,
 nothing is rotated.
 
 A rotation that fails writes `LOG ROTATION FAILED` into the log it could not
