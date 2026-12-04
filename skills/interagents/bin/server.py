@@ -216,6 +216,7 @@ class Server:
         self._open_event_log()
         self._restore_roster()
         self._backfill_inbox()
+        self._log_past_ttl()
 
         listen_sock = self._sock
         if listen_sock is None:
@@ -454,6 +455,39 @@ class Server:
     def _record(self, kind: str, **fields) -> None:
         if self._events is not None:
             self._events.record(kind, **fields)
+
+    def _lapsed_to_tell(self, state: ClientState, now: str) -> int:
+        """Only a listener that can say it: telling one that cannot would burn
+        the single notice."""
+        if (self._store is None or not state.name or state.role != shared.Role.AGENT
+                or shared.CAP_EXPIRED_NOTICE not in state.capabilities):
+            return 0
+        self._backfill_inbox()
+        try:
+            return self._store.expired_unnotified(name=state.name, now=now)
+        except Exception as e:
+            log.warning("sqlite expired count failed: %s", type(e).__name__)
+            return 0
+
+    def _mark_told(self, name: str, now: str) -> None:
+        try:
+            self._store.mark_expired_notified(name=name, now=now)
+        except Exception as e:
+            log.warning("sqlite expired notice not marked, will repeat: %s", type(e).__name__)
+
+    def _log_past_ttl(self) -> None:
+        """What the age limit is holding back, said once per start."""
+        if self._store is None:
+            return
+        try:
+            count = self._store.past_ttl_owed(now=datetime.now(tz=timezone.utc).isoformat())
+        except Exception as e:
+            log.warning("sqlite expired count failed: %s", type(e).__name__)
+            return
+        if count:
+            log.info("%d undelivered direct(s) are past the %s limit and will not be "
+                     "delivered; %s=0 brings them back",
+                     count, shared.direct_ttl_hours(), shared.DIRECT_TTL_ENV)
 
     def _expire_undelivered(self, name: Optional[str] = None) -> None:
         if self._store is None:
@@ -772,12 +806,19 @@ class Server:
                 await old_ws_to_close.close(code=4000, reason="replaced")
             except Exception:
                 pass
-        await ws.send(json.dumps({
+        welcome = {
             "op": "welcome",
             "session_id": sid,
             "assigned_name": name,
             "capabilities": list(shared.SERVER_CAPABILITIES),
-        }))
+        }
+        told_at = datetime.now(tz=timezone.utc).isoformat()
+        lapsed = self._lapsed_to_tell(state, told_at)
+        if lapsed:
+            welcome["expired"] = lapsed
+        await ws.send(json.dumps(welcome))
+        if lapsed:
+            self._mark_told(name, told_at)
         await self._broadcast_event({"op": "peer_joined", "session_id": sid, "name": name},
                                     exclude=sid)
         self._catch_up_broadcasts(state)

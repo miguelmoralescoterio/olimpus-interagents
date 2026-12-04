@@ -51,3 +51,10 @@ def free_port():
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+@pytest.fixture
+def no_direct_ttl(monkeypatch):
+    """For tests built on fixed dates that are about something else than the age
+    limit of directs (`test_direct_ttl.py` owns that)."""
+    monkeypatch.setenv("INTERAGENTS_DIRECT_TTL_SECONDS", "0")

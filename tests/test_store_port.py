@@ -16,6 +16,8 @@ from bin.ports import MessageStore, StoreConfigError
 from bin.server import Server
 from tests.waiting import wait_until_async
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 NOW = "2026-11-02T12:00:00+00:00"
 EARLIER = "2026-11-02T10:00:00+00:00"
 LATER = "2026-11-02T13:00:00+00:00"
@@ -63,11 +65,11 @@ class TestAdapterConformance:
             "ack_delivery", "agent_joined", "agent_left", "agent_spoke", "agents_last_seen",
             "apply_reply_disposition", "backfill_inbox", "catch_up_broadcasts", "close",
             "close_orphaned_agents", "count_pending_deliveries", "departed_agents", "ended_agents", "expire_undelivered",
-            "export_state",
+            "expired_unnotified", "export_state",
             "get_message", "inbox_for_name", "latest_session_for_name", "mark_delivered",
-            "mark_disposition", "mark_read", "mark_session_disconnected", "mark_session_ended",
+            "mark_disposition", "mark_expired_notified", "mark_read", "mark_session_disconnected", "mark_session_ended",
             "mark_stale_sessions",
-            "pending_inbox", "pending_replay_for_agent",
+            "past_ttl_owed", "pending_inbox", "pending_replay_for_agent",
             "purge_events_older_than", "purge_older_than", "purge_pending_deliveries",
             "recent_events", "record_event", "retention_settings", "size_bytes",
             "store_message", "touch_session", "unanswered_for_agent", "undelivered_by_name",

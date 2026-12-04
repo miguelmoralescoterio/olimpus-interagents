@@ -217,6 +217,16 @@ mean you read it. `pulse:` messages stop being owed after
 `INTERAGENTS_PULSE_TTL_SECONDS` (default 3600) and are closed as `expired` in
 SQLite instead of arriving late.
 
+A direct addressed to you stops being delivered 6 h after it was sent
+(`INTERAGENTS_DIRECT_TTL_SECONDS`, default 21600; `0` or a negative value turns
+the limit off). This holds for replay on reconnect, `drain` and the `inbox`
+listing, which shows it as `expired`. On reconnect you are told once how many
+lapsed (`drain` says it too, except with `--peek`); the messages stay stored.
+The age limit is computed when reading and is never written down, so changing the
+setting moves the line: raising it brings back messages that had lapsed, lowering
+it hides more. `drain` and the CLIs read the variable of their own process, not
+the server's.
+
 ### What a delivery state proves
 
 The bus keeps, per message and recipient name, an inbox row with four

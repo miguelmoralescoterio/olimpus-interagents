@@ -6,6 +6,7 @@ import enum
 import errno
 import json
 import os
+from datetime import datetime, timedelta
 import re
 import secrets
 import unicodedata
@@ -49,9 +50,11 @@ CAP_ACK = "ack"
 # A listener offering it stops, instead of reconnecting, when another session
 # disconnects it.
 CAP_DISCONNECT = "disconnect"
-SERVER_CAPABILITIES = (CAP_ACCEPTED, CAP_ACK, CAP_DISCONNECT)
+# Listener -> server: it prints how many directs lapsed while it was away.
+CAP_EXPIRED_NOTICE = "expired_notice"
+SERVER_CAPABILITIES = (CAP_ACCEPTED, CAP_ACK, CAP_DISCONNECT, CAP_EXPIRED_NOTICE)
 SENDER_CAPABILITIES = (CAP_ACCEPTED,)
-LISTENER_CAPABILITIES = (CAP_ACK, CAP_DISCONNECT)
+LISTENER_CAPABILITIES = (CAP_ACK, CAP_DISCONNECT, CAP_EXPIRED_NOTICE)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -122,6 +125,40 @@ def pidfile_path(port: int = DEFAULT_PORT, host: str | None = None) -> Path:
 
 def pidfile_meta_path(port: int = DEFAULT_PORT, host: str | None = None) -> Path:
     return data_dir() / f"{_identity_stem(port, host)}.pid.meta"
+
+
+# How long an undelivered direct stays deliverable. Six hours outlasts a quota
+# window (5 h); healthy delivery takes minutes. It is applied when reading, never
+# stored: changing it moves the line, and raising it brings lapsed ones back.
+DIRECT_TTL_ENV = "INTERAGENTS_DIRECT_TTL_SECONDS"
+DEFAULT_DIRECT_TTL_SECONDS = 6 * 3600.0
+
+
+def direct_ttl_seconds() -> float:
+    """0 turns expiry off. A value that cannot be used means the default."""
+    try:
+        ttl = float(os.environ.get(DIRECT_TTL_ENV) or DEFAULT_DIRECT_TTL_SECONDS)
+        timedelta(seconds=ttl)
+    except (ValueError, OverflowError):
+        return DEFAULT_DIRECT_TTL_SECONDS
+    return max(0.0, ttl)
+
+
+def direct_cutoff(now: str) -> str:
+    """Directs older than this have lapsed; "" (sorts first) when expiry is off."""
+    ttl = direct_ttl_seconds()
+    if ttl <= 0:
+        return ""
+    return (datetime.fromisoformat(now) - timedelta(seconds=ttl)).isoformat()
+
+
+def direct_ttl_hours() -> str:
+    return f"{direct_ttl_seconds() / 3600:g} h"
+
+
+def expired_notice(count: int, name: str) -> str:
+    return (f"[interagents] {count} message(s) to {name!r} expired before being received "
+            f"and will not be delivered; see: state.py inbox --name {name}")
 
 
 def clients_dir() -> Path:

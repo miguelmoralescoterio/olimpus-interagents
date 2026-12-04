@@ -10,6 +10,8 @@ import pytest
 
 from bin import storage
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 T0 = "2026-11-02T10:00:00+00:00"
 T1 = "2026-11-02T11:00:00+00:00"
 T2 = "2026-11-02T12:00:00+00:00"
@@ -68,6 +70,7 @@ class TestInboxFiling:
         assert _inbox_row(store, "m1") == {
             "message_id": "m1", "recipient_name": "luffy", "accepted_at": T0,
             "delivered_at": None, "acked_at": None, "replied_at": None, "expires_at": T3,
+            "expired_notified_at": None,
         }
         assert _states(store) == {"m1": "accepted"}
 

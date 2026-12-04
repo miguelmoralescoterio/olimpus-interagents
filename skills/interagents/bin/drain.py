@@ -49,6 +49,11 @@ def _write_cursor(path: Path, pos: int) -> None:
     os.replace(tmp, path)
 
 
+def _lapsed(rec: dict, cutoff: str) -> bool:
+    """The log has no expiry column: a direct in it lapses by age too."""
+    return rec.get("kind") != "broadcast" and str(rec.get("ts") or cutoff) < cutoff
+
+
 def _message_matches_self(rec: dict, state: dict) -> bool:
     self_sid = state.get("session_id", "")
     self_name = state.get("name", "")
@@ -111,6 +116,12 @@ def _drain_sqlite(state: dict, limit: int, mark_read: bool) -> int:
     session_id = state.get("session_id", "")
     try:
         now = datetime.now(tz=timezone.utc).isoformat()
+        name = state.get("name", "")
+        lapsed = store.expired_unnotified(name=name, now=now) if name else 0
+        if lapsed:
+            print(shared.expired_notice(lapsed, name), flush=True)
+            if mark_read:
+                store.mark_expired_notified(name=name, now=now)
         rows = store.pending_inbox(
             session_id=session_id, name=state.get("name", ""), now=now, limit=limit,
         )
@@ -157,6 +168,7 @@ def drain(limit: int, mark_read: bool = True) -> int:
         pos = 0
 
     emitted = 0
+    cutoff = shared.direct_cutoff(datetime.now(tz=timezone.utc).isoformat())
     with open(log_path, "r", encoding="utf-8") as f:
         f.seek(pos)
         while emitted < limit:
@@ -167,7 +179,8 @@ def drain(limit: int, mark_read: bool = True) -> int:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(rec, dict) or not _message_matches_self(rec, state):
+            if (not isinstance(rec, dict) or not _message_matches_self(rec, state)
+                    or _lapsed(rec, cutoff)):
                 continue
             print(_format_msg(_payload_from_record(rec)), flush=True)
             emitted += 1
