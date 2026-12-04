@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Coverage non-regression floors, enforced by `make test` (OLIMPUSSW-1656):
+  total 92.5%, and 98.5% for `bin/interagents.py` and `bin/mcp_stdio.py`
+  (see `docs/coverage.md`).
 - Sweep of dead listeners' files in `clients/` (OLIMPUSSW-1639):
   `maintenance.py clean-clients [--yes]`, and on the server's retention cycle only
   with `INTERAGENTS_CLIENTS_SWEEP=1` (off by default). Trail in `events`.

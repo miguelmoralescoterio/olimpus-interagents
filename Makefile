@@ -13,12 +13,18 @@ COVERAGE_XML := coverage.xml
 BASE ?= origin/develop
 NEW_CODE_MIN_COVERAGE := 98.5
 
-.PHONY: test test-fast coverage coverage-diff architecture-check clean help
+# Non-regression floors, see docs/coverage.md. Raise them as coverage goes up.
+COVERAGE := $(VENV)/bin/coverage
+TOTAL_FLOOR := 92.5
+FLOORED_FILES_MIN := 98.5
+FLOORED_FILES := skills/interagents/bin/interagents.py skills/interagents/bin/mcp_stdio.py
+
+.PHONY: test test-fast coverage coverage-floor coverage-diff architecture-check clean help
 .DEFAULT_GOAL := help
 
 help:
 	@echo "Targets (installs stay inside $(VENV); system Python is never modified):"
-	@echo "  make test                Run the full pytest suite."
+	@echo "  make test                Run the full pytest suite and enforce the coverage floors."
 	@echo "  make test-fast           Skip subprocess-spawning tests (@pytest.mark.slow)."
 	@echo "  make coverage            Full suite with line and branch coverage."
 	@echo "  make coverage-diff       Require $(NEW_CODE_MIN_COVERAGE)% on changed lines and, for new files, line+branch."
@@ -26,13 +32,25 @@ help:
 	@echo "  make clean               Remove $(VENV)."
 
 test: $(DEPS_STAMP)
-	$(PYTEST) -q
+	$(PYTEST) -q --cov --cov-report=
+	@$(MAKE) --no-print-directory coverage-floor
 
 test-fast: $(DEPS_STAMP)
 	$(PYTEST) -q -m "not slow"
 
 coverage: $(DEPS_STAMP)
 	$(PYTEST) -q --cov --cov-report=term-missing --cov-report=xml:$(COVERAGE_XML)
+	@$(MAKE) --no-print-directory coverage-floor
+
+# Reads the data of the last full --cov run. One report per file, so a good file
+# cannot average away a bad one.
+coverage-floor:
+	@echo "Total line+branch coverage (floor $(TOTAL_FLOOR)):"
+	@$(COVERAGE) report --precision=2 --format=total --fail-under=$(TOTAL_FLOOR)
+	@for f in $(FLOORED_FILES); do \
+		echo "$$f (floor $(FLOORED_FILES_MIN)):"; \
+		$(COVERAGE) report --precision=2 --format=total --include="$$f" --fail-under=$(FLOORED_FILES_MIN) || exit 1; \
+	done
 
 # diff-cover only sees lines; new files are also held to the threshold on lines
 # plus branches, because they have no legacy baseline to excuse them.
