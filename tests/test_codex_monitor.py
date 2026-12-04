@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import time
 from pathlib import Path
@@ -333,9 +333,11 @@ async def test_a_failed_reply_waits_longer_each_time_up_to_an_hour(bridge, refus
     waits = []
     for _try in range(12):
         before, start = sender.await_count, clock.now
-        while sender.await_count == before:
+        for _step in range(1000):  # an hour is 720 steps
             clock.now += 5
             await bridge.process(row)
+            if sender.await_count != before:
+                break
         waits.append(clock.now - start)
 
     assert waits == [5, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600, 3600]
@@ -377,18 +379,42 @@ async def test_a_reply_to_a_name_nobody_has_ends_as_undeliverable(
 
 
 async def test_a_reply_whose_request_is_gone_ends_instead_of_waiting_for_ever(bridge, capsys):
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: aún por enviar")
     bridge.journal.save("forgotten", "reply", "answer: tarde")
-    bridge.listener._ever_connected = True
-    bridge.wakeup.set()
-    task = asyncio.create_task(bridge.work())
 
-    await wait_until_async(
-        lambda: bridge.journal.job("forgotten")["status"] == "undeliverable",
-        "the orphan reply was not closed")
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    waiting = bridge.unsent_replies(set())
 
-    assert "the request is no longer stored" in capsys.readouterr().out
+    assert [r["id"] for r in waiting] == [row["id"]]
+    assert bridge.journal.job("forgotten")["status"] == "undeliverable"
+    assert "msg=forgotten: the request is no longer stored" in capsys.readouterr().out
+    assert bridge.unsent_replies({row["id"]}) == []
+
+
+def test_a_reply_keeps_the_date_it_was_first_produced(bridge):
+    bridge.journal.stamp_reply("request-1", 100.0)
+    bridge.journal.stamp_reply("request-1", 200.0)
+
+    assert bridge.journal.made_at("request-1") == 100.0
+
+
+@pytest.fixture
+def behind_utc(monkeypatch):
+    monkeypatch.setenv("TZ", "EST+5")
+    time.tzset()
+    yield
+    monkeypatch.delenv("TZ")
+    time.tzset()
+
+
+async def test_a_date_without_zone_is_read_as_utc(bridge, persisted_send, behind_utc):
+    row = incoming(bridge)
+    bridge.journal.save(row["id"], "reply", "answer: vieja")
+    old = datetime.now(timezone.utc) - timedelta(seconds=monitor.REPLY_EXPIRES_S + 60)
+
+    await bridge.process({**dict(row), "created_at": old.replace(tzinfo=None).isoformat()})
+
+    persisted_send.assert_not_awaited()
 
 
 @pytest.mark.parametrize("age, sends, status", [

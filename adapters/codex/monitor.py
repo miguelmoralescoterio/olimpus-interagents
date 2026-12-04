@@ -219,6 +219,20 @@ class Monitor:
         self.journal.save(row["id"], "reply", reply)
         await self.deliver(row, reply)
 
+    def unsent_replies(self, already_listed):
+        """Requests with a reply still to send; one whose request is gone is closed."""
+        rows = []
+        waiting = self.journal.db.execute("select id, reply from jobs where status='reply'")
+        for job in waiting.fetchall():
+            if job["id"] in already_listed:
+                continue
+            row = storage.get_message(self.db, message_id=job["id"])
+            if row is None:
+                self.give_up(job["id"], job["reply"], "the request is no longer stored")
+            else:
+                rows.append(row)
+        return rows
+
     async def work(self):
         while True:
             self.wakeup.clear()
@@ -230,15 +244,7 @@ class Monitor:
                       on m.id=d.message_id where d.session_id=?
                       and d.disposition='none' order by m.seq
                 """, (self.listener.session_id,)).fetchall()
-                pending_ids = {row["id"] for row in rows}
-                for job in self.journal.db.execute("select id from jobs where status='reply'").fetchall():
-                    if job["id"] not in pending_ids:
-                        row = storage.get_message(self.db, message_id=job["id"])
-                        if row is not None:
-                            rows.append(row)
-                        else:
-                            self.give_up(job["id"], self.journal.job(job["id"])["reply"],
-                                         "the request is no longer stored")
+                rows += self.unsent_replies({row["id"] for row in rows})
                 for row in rows:
                     await self.process(row)
             with contextlib.suppress(asyncio.TimeoutError):
