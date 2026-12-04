@@ -557,3 +557,14 @@ class TestListenerLock:
             assert os.fstat(fd).st_ino == path.stat().st_ino
         finally:
             os.close(fd)
+
+    def test_a_lock_that_fails_for_another_reason_is_not_read_as_already_held(
+        self, clients, monkeypatch,
+    ):
+        def flock(fd, operation):
+            raise OSError(5, "io")
+
+        monkeypatch.setattr(client.fcntl, "flock", flock)
+
+        with pytest.raises(OSError, match="io"):
+            client._acquire_ppid_lock(78)
