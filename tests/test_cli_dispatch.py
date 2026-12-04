@@ -116,7 +116,10 @@ DISPATCH = {
 def test_subcommand_runs_its_helper_with_these_arguments(
     monkeypatch, executed, argv, script, args,
 ):
-    code = _run(monkeypatch, *argv)
+    try:
+        code = _run(monkeypatch, *argv)
+    except SystemExit as stopped:
+        pytest.fail(f"interagents {' '.join(argv)} was rejected with exit {stopped.code}")
 
     assert executed == _expected(script, *args), f"interagents {' '.join(argv)}"
     assert code == EXEC_RETURNED
@@ -213,11 +216,19 @@ def test_install_deps_without_uv_uses_the_venv_module(monkeypatch, installer):
     ]
 
 
-def test_install_deps_failure_is_not_reported_as_installed(monkeypatch, installer, capsys):
+@pytest.mark.parametrize(
+    ("found", "failing_step"),
+    [({}, "venv"), ({}, "install"), ({"uv": "/bin/uv"}, "venv"), ({"uv": "/bin/uv"}, "install")],
+    ids=["pip-venv", "pip-install", "uv-venv", "uv-install"],
+)
+def test_install_deps_failure_is_not_reported_as_installed(
+    monkeypatch, installer, capsys, found, failing_step,
+):
     def fail(command):
-        raise subprocess.CalledProcessError(1, command)
+        if failing_step in command:
+            raise subprocess.CalledProcessError(1, command)
 
-    monkeypatch.setattr(interagents.shutil, "which", {}.get)
+    monkeypatch.setattr(interagents.shutil, "which", found.get)
     monkeypatch.setattr(interagents.subprocess, "check_call", fail)
 
     with pytest.raises(subprocess.CalledProcessError):

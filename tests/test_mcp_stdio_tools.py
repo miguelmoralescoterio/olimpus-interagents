@@ -221,6 +221,13 @@ def test_blank_reply_id_is_treated_as_absent(cli):
     assert cli.calls == [("send.py", ["--to", "beta", "--text", "hi"], 20.0)]
 
 
+def test_blank_reply_id_is_stored_as_no_reply(store):
+    _call("interagents_mark_replied", message_id="m1", reply_message_id="  ")
+
+    [(_, written)] = store.calls
+    assert written["reply_message_id"] is None
+
+
 @pytest.mark.parametrize(
     ("changed", "expected"),
     [(True, (False, "marked read")), (False, (True, "message delivery not found"))],
@@ -439,7 +446,12 @@ def test_hung_helper_is_reported_as_a_timeout(monkeypatch):
 
     monkeypatch.setattr(mcp_stdio, "_run_cli", hang)
 
-    assert mcp_stdio._cli_text("send.py", []) == (False, "send.py timed out")
+    try:
+        outcome = mcp_stdio._cli_text("send.py", [])
+    except subprocess.TimeoutExpired:
+        pytest.fail("a hung helper must become a tool error, not crash the server")
+
+    assert outcome == (False, "send.py timed out")
 
 
 # --- stdio framing --------------------------------------------------------
