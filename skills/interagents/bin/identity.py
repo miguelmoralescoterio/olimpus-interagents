@@ -81,14 +81,21 @@ def current() -> Identity | None:
 def live_names() -> tuple[set[str], bool]:
     """Names whose agent process is running, and whether that could be checked
     for all of them."""
-    names: set[str] = set()
+    holders, complete = live_holders()
+    return set(holders), complete
+
+
+def live_holders() -> tuple[dict[str, list[int]], bool]:
+    """Each running name with the pids that back it, and whether every process
+    could be checked."""
+    holders: dict[str, list[int]] = {}
     complete = shared.can_see_process_tree()
     try:
         files = [p for p in shared.clients_dir().iterdir() if p.suffix == ".identity"]
     except FileNotFoundError:
-        return names, complete
+        return holders, complete
     except OSError:
-        return names, False
+        return holders, False
     for path in files:
         try:
             key = int(path.stem)
@@ -97,8 +104,8 @@ def live_names() -> tuple[set[str], bool]:
             complete = False
             continue
         if who is not None:
-            names.add(who.name)
-    return names, complete
+            holders.setdefault(who.name, []).append(key)
+    return {name: sorted(pids) for name, pids in holders.items()}, complete
 
 
 def other_holder(name: str) -> bool:

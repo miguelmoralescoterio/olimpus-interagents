@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The listing's «proceso vivo, sin monitor» line names the pid (or every pid)
+  that backs it, or says it could not check it (OLIMPUSSW-1664). Client only:
+  no server restart needed.
 - Coverage non-regression floors, enforced by `make test` (OLIMPUSSW-1656):
   total 92.5%, and 98.5% for `bin/interagents.py` and `bin/mcp_stdio.py`
   (see `docs/coverage.md`).
