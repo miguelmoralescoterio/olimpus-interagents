@@ -12,6 +12,8 @@ import pytest
 
 from bin import bootstrap, drain, mcp_stdio, state, storage
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 T0 = "2026-11-02T10:00:00+00:00"
 T1 = "2026-11-02T11:00:00+00:00"
 LISTENER = {"session_id": "luffy-new", "name": "luffy", "listener_pid": 0}

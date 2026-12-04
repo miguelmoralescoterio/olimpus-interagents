@@ -18,6 +18,8 @@ import websockets
 from bin import shared, storage
 from bin.server import Server
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 NOW = "2026-11-02T12:00:00+00:00"
 WINDOW_START = "2026-11-01T12:00:00+00:00"
 INSIDE_WINDOW = "2026-11-02T10:00:00+00:00"

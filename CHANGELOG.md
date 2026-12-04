@@ -20,6 +20,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Pending directs now lapse (OLIMPUSSW-1654): older than 6 h
+  (`INTERAGENTS_DIRECT_TTL_SECONDS`, `0` = off) they are no longer replayed,
+  drained or run by the Codex monitor; the recipient is told once how many.
+  `drain` had no age limit. **On the first start with this build, whatever is
+  already older than 6 h stops being delivered** (the server logs the count).
+  Computed at read time, nothing is deleted or restamped: changing the setting
+  moves the line, so raising it brings lapsed messages back. Additive column
+  `inbox.expired_notified_at` (rollback = run the previous build).
 - `list` no longer reports an agent that already got its welcome as missing
   (OLIMPUSSW-1653): the roster records the return before the first await of the
   handshake, not after `welcome` and `peer_joined` are sent.

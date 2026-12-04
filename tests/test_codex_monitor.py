@@ -475,3 +475,29 @@ async def test_a_reply_already_sent_is_closed_as_done_however_old(bridge, persis
     await bridge.process(row)
 
     assert bridge.journal.job(row["id"])["status"] == "done"
+
+
+@pytest.mark.parametrize("age_hours, journaled, runs", [(7, False, 0), (1, False, 1), (7, True, 1)])
+async def test_a_request_nobody_started_on_within_the_limit_is_not_run(
+    bridge, persisted_send, age_hours, journaled, runs,
+):
+    row = incoming(bridge)
+    old = datetime.now(timezone.utc) - timedelta(hours=age_hours)
+    bridge.db.execute("update messages set created_at=? where id=?", (old.isoformat(), row["id"]))
+    bridge.db.commit()
+    if journaled:
+        bridge.journal.save(row["id"], "reply", "answer: pendiente")
+    bridge.listener._ever_connected = True
+    processed = []
+
+    async def process(found):
+        processed.append(found["id"])
+
+    bridge.process = process
+    working = asyncio.create_task(bridge.work())
+    for _ in range(20):  # bounded turns of the loop, no clock involved
+        await asyncio.sleep(0)
+    working.cancel()
+
+    assert len(processed) == runs
+    assert bridge.db.execute("select disposition from message_deliveries").fetchone()[0] == "none"

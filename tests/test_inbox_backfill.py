@@ -25,6 +25,8 @@ from tests.test_resend_and_expiry import (  # noqa: F401  (bus and db are fixtur
     db,
 )
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 
 def _legacy(conn, message_id, **row):
     """A message stored the way a build without the inbox left it."""

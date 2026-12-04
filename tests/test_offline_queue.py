@@ -17,6 +17,8 @@ from bin import client, shared, storage
 from bin.server import Server
 from tests.waiting import wait_until_async
 
+pytestmark = pytest.mark.usefixtures("no_direct_ttl")
+
 OLD_TS = "2026-09-01T00:00:00+00:00"
 RECENT_TS = "2026-11-02T10:00:00+00:00"
 WINDOW_START = "2026-11-01T10:00:00+00:00"

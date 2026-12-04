@@ -177,6 +177,10 @@ def ensure_inbox(conn: sqlite3.Connection) -> None:
           on inbox(recipient_name, delivered_at);
         """
     )
+    # Only so a recipient is told once about what lapsed.
+    if "expired_notified_at" not in {r[1] for r in conn.execute("pragma table_info(inbox)")}:
+        with conn:
+            conn.execute("alter table inbox add column expired_notified_at text")
 
 
 def ensure_settings(conn: sqlite3.Connection) -> None:
@@ -267,18 +271,54 @@ def agents_last_seen(conn: sqlite3.Connection) -> dict[str, str]:
     return {row[0]: row[1] for row in conn.execute("select name, last_seen_at from agents")}
 
 
+# Whether a message may still be delivered. A stored expiry (pulses) rules; a
+# direct without one lapses by age, decided here at read time and never written.
+# Parameters: now, `shared.direct_cutoff(now)`.
+_LIVE = ("((m.expires_at is not null and m.expires_at >= ?) or (m.expires_at is null "
+         "and (m.scope != 'direct' or m.created_at >= ?)))")
+# The same for an inbox row `i`, which only holds directs.
+_LIVE_INBOX = ("((i.expires_at is not null and i.expires_at >= ?) or "
+               "(i.expires_at is null and i.accepted_at >= ?))")
+_LAPSED_UNSEEN = (f"from inbox i where i.recipient_name = ? and i.delivered_at is null "
+                  f"and i.expired_notified_at is null and not {_LIVE_INBOX}")
+
+
+def expired_unnotified(conn: sqlite3.Connection, *, name: str, now: str) -> int:
+    """Directs to `name` that lapsed unreceived and it has not been told about."""
+    return conn.execute(
+        f"select count(*) {_LAPSED_UNSEEN}", (name, now, shared.direct_cutoff(now)),
+    ).fetchone()[0]
+
+
+def mark_expired_notified(conn: sqlite3.Connection, *, name: str, now: str) -> int:
+    with conn:
+        return conn.execute(
+            f"update inbox set expired_notified_at = ? where rowid in "
+            f"(select i.rowid {_LAPSED_UNSEEN})",
+            (now, name, now, shared.direct_cutoff(now)),
+        ).rowcount
+
+
+def past_ttl_owed(conn: sqlite3.Connection, *, now: str) -> int:
+    """Directs nobody received that only the age limit keeps from delivery."""
+    return conn.execute(
+        "select count(*) from inbox where delivered_at is null and expires_at is null "
+        "and accepted_at < ?", (shared.direct_cutoff(now),),
+    ).fetchone()[0]
+
+
 def undelivered_by_name(
     conn: sqlite3.Connection, *, now: str, since: str,
 ) -> dict[str, tuple[int, str]]:
     """name -> (messages filed and never received, accepted time of the oldest)."""
     rows = conn.execute(
-        """
-        select recipient_name, count(*), min(accepted_at) from inbox
-        where delivered_at is null and accepted_at >= ?
-          and (expires_at is null or expires_at >= ?)
-        group by recipient_name
+        f"""
+        select i.recipient_name, count(*), min(i.accepted_at) from inbox i
+        where i.delivered_at is null and i.accepted_at >= ?
+          and {_LIVE_INBOX}
+        group by i.recipient_name
         """,
-        (since, now),
+        (since, now, shared.direct_cutoff(now)),
     )
     return {row[0]: (row[1], row[2]) for row in rows}
 
@@ -358,15 +398,15 @@ def unanswered_for_agent(
     own), so the evidence that someone is reading is that the agent speaks.
     """
     row = conn.execute(
-        """
+        f"""
         select count(*), min(i.accepted_at)
         from agents a
         join inbox i on i.recipient_name = a.name
         where a.name = ?
           and i.accepted_at > coalesce(a.last_spoke_at, a.first_seen_at)
-          and (i.expires_at is null or i.expires_at >= ?)
+          and {_LIVE_INBOX}
         """,
-        (name, now),
+        (name, now, shared.direct_cutoff(now)),
     ).fetchone()
     return row[0], row[1]
 
@@ -1441,14 +1481,14 @@ def pending_replay_for_agent(
         return []
     return list(
         conn.execute(
-            """
+            f"""
             select m.*
             from inbox i
             cross join messages m on m.id = i.message_id
             where i.recipient_name = ?
               and i.delivered_at is null
               and m.scope = 'direct'
-              and (m.expires_at is null or m.expires_at >= ?)
+              and {_LIVE}
               and (m.kind = ? or (m.kind = 'direct' and m.created_at >= ?))
               and exists (
                     select 1 from message_deliveries d
@@ -1467,7 +1507,8 @@ def pending_replay_for_agent(
             order by m.created_at asc, m.seq asc
             limit ?
             """,
-            (name, now, QUEUED_KIND, since, session_id, max(1, limit)),
+            (name, now, shared.direct_cutoff(now), QUEUED_KIND, since, session_id,
+             max(1, limit)),
         )
     )
 
@@ -1482,24 +1523,25 @@ def pending_inbox(
     """What a session still has to drain: its own pending deliveries (broadcasts
     included) plus the messages filed under its name that nobody received yet,
     expired ones excluded. Each branch starts from an indexed side table."""
+    cutoff = shared.direct_cutoff(now)
     return list(
         conn.execute(
-            """
+            f"""
             select m.* from messages m
             join message_deliveries d on d.message_id = m.id
             where d.session_id = ?
               and d.delivery_state = 'pending'
-              and (m.expires_at is null or m.expires_at >= ?)
+              and {_LIVE}
             union
             select m.* from messages m
             join inbox i on i.message_id = m.id
             where i.recipient_name = ?
               and i.delivered_at is null
-              and (m.expires_at is null or m.expires_at >= ?)
+              and {_LIVE}
             order by created_at asc, seq asc
             limit ?
             """,
-            (session_id, now, name, now, max(1, limit)),
+            (session_id, now, cutoff, name, now, cutoff, max(1, limit)),
         )
     )
 
@@ -1520,14 +1562,14 @@ def inbox_for_name(
     """
     return list(
         conn.execute(
-            """
+            f"""
             select i.message_id, m.from_name, m.from_agent, m.created_at,
                    i.accepted_at, i.delivered_at, i.acked_at, i.replied_at, i.expires_at,
                    case
                      when i.replied_at is not null then 'processed'
                      when i.acked_at is not null then 'acked'
                      when i.delivered_at is not null then 'delivered'
-                     when i.expires_at is not null and i.expires_at < ? then 'expired'
+                     when not {_LIVE_INBOX} then 'expired'
                      else 'accepted'
                    end as state
             from inbox i
@@ -1536,7 +1578,7 @@ def inbox_for_name(
             order by i.accepted_at desc, m.seq desc
             limit ?
             """,
-            (now, name, max(1, limit)),
+            (now, shared.direct_cutoff(now), name, max(1, limit)),
         )
     )
 
@@ -1761,6 +1803,15 @@ class SqliteMessageStore:
 
     def undelivered_by_name(self, *, now: str, since: str) -> dict[str, tuple[int, str]]:
         return undelivered_by_name(self.connection, now=now, since=since)
+
+    def expired_unnotified(self, *, name: str, now: str) -> int:
+        return expired_unnotified(self.connection, name=name, now=now)
+
+    def mark_expired_notified(self, *, name: str, now: str) -> int:
+        return mark_expired_notified(self.connection, name=name, now=now)
+
+    def past_ttl_owed(self, *, now: str) -> int:
+        return past_ttl_owed(self.connection, now=now)
 
     def mark_session_disconnected(
         self, *, session_id: str, disconnected_at: str, disconnected_by: str | None = None,

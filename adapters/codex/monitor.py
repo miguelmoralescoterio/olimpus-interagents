@@ -233,6 +233,12 @@ class Monitor:
                 rows.append(row)
         return rows
 
+    def lapsed(self, row):
+        """A request nobody started on within the limit is not run late. Nothing
+        is written: a job already in the journal is finished whatever its age."""
+        cutoff = shared.direct_cutoff(datetime.now(timezone.utc).isoformat())
+        return row["created_at"] < cutoff and self.journal.job(row["id"]) is None
+
     async def work(self):
         while True:
             self.wakeup.clear()
@@ -244,6 +250,7 @@ class Monitor:
                       on m.id=d.message_id where d.session_id=?
                       and d.disposition='none' order by m.seq
                 """, (self.listener.session_id,)).fetchall()
+                rows = [row for row in rows if not self.lapsed(row)]
                 rows += self.unsent_replies({row["id"] for row in rows})
                 for row in rows:
                     await self.process(row)

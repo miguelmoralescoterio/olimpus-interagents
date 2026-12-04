@@ -399,6 +399,10 @@ class Client:
                 _print_line(f"[interagents] unexpected hello response: {welcome}")
                 return
 
+            lapsed = welcome.get("expired")
+            if isinstance(lapsed, int) and lapsed > 0:
+                _print_line(shared.expired_notice(lapsed, self.name))
+
             is_reconnect = self._ever_connected and self._attempt > 0
             if is_reconnect:
                 _print_line("[interagents] reconnected")
