@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Sweep of dead listeners' files in `clients/` (OLIMPUSSW-1639):
+  `maintenance.py clean-clients [--yes]`, and on the server's retention cycle only
+  with `INTERAGENTS_CLIENTS_SWEEP=1` (off by default). Trail in `events`.
 - Host hooks, `bin/hook.py` (OLIMPUSSW-1586, PR11): without a live monitor each
   turn lists who wrote (never the text); `SessionEnd` records the end of the
   session. Not installed automatically (`docs/hooks/claude-settings.json`).

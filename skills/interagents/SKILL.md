@@ -680,9 +680,9 @@ Events are removed separately, by their own window. It never touches
 `purge: deleted= older_than= purged_undelivered= purged_unread= remaining= took=`
 (`remaining=5000+` means at least another batch; it is not counted further).
 
-### maintenance — manual only
+### maintenance
 
-Both commands only describe what they would do unless `--yes` is given.
+All commands only describe what they would do unless `--yes` is given.
 
 `python3 <bin>/maintenance.py vacuum [--yes]` gives freed disk space back.
 **Stop the bus first**: every listener and the launchd job, or a client starts a
@@ -698,6 +698,20 @@ deletes deliveries **that nobody ever received** of messages created in that
 range, ahead of the retention window. Anything delivered, read or answered is
 kept, as are the messages and the inbox. `--before` must be at least a day old.
 It deletes real data: run it only with the operator's authorization.
+
+`python3 <bin>/maintenance.py clean-clients [--yes]` deletes the files dead
+listeners left in `clients/`. A `<pid>.session|identity|lock` goes only if that
+process is gone (no such pid, or the pid is now a process started at another
+time than the one in `.identity`), its listener is gone and nobody holds the
+lock. A `.cursor` goes only if no surviving file names its session and it is
+over an hour old; while any `.session`/`.identity` is unreadable, none goes.
+What cannot be proved stays and is counted.
+
+The server can run the same sweep on each retention cycle. **Off by default**:
+it needs `INTERAGENTS_CLIENTS_SWEEP=1` in the environment the server starts
+with. Each deleting run writes `clients_sweep` rows in `events` (`started`
+before deleting, then `ok`/`failed`, counts only) and the removed file names go
+to the server's log (`server.log`).
 
 ## Truncated messages
 

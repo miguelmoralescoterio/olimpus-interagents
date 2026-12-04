@@ -3,8 +3,9 @@
 
 vacuum         give freed disk space back; the bus must be stopped.
 purge-pending  delete never-received deliveries of a date range.
+clean-clients  delete the files dead listeners left in clients/.
 
-Both only describe what they would do unless `--yes` is given.
+All only describe what they would do unless `--yes` is given.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ if (__name__ == "__main__" and not os.environ.get("INTERAGENTS_NO_REEXEC")
         and _RUNTIME.exists() and Path(sys.prefix) != _RUNTIME.parent.parent):
     os.execv(str(_RUNTIME), [str(_RUNTIME), *sys.argv])  # pragma: no cover
 
-from bin import bootstrap, compaction, eventschema, retention, shared
+from bin import bootstrap, clientsweep, compaction, eventschema, retention, shared
 from bin.ports import MessageStore, SnapshotError
 
 # Deliveries younger than this may still be waiting for their reader.
@@ -118,6 +119,20 @@ def _purge_pending(store: MessageStore, args: argparse.Namespace) -> int:
     return 0
 
 
+def _clean_clients(store: MessageStore, args: argparse.Namespace) -> int:
+    if not args.yes:
+        report = clientsweep.sweep(delete=False)
+        print(f"dry run: would delete {report.total}: {report.detail()}. "
+              "Add --yes to delete them.")
+        return 0
+    try:
+        report = clientsweep.sweep_and_record(store)
+    except Exception as e:
+        return _fail(f"clean-clients stopped: {type(e).__name__}")
+    print(f"clean-clients: deleted={report.total}: {report.detail()}")
+    return 1 if report.failed else 0
+
+
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="maintenance", description=__doc__, allow_abbrev=False,
@@ -135,7 +150,9 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     pending.add_argument("--since", type=date.fromisoformat, required=True)
     pending.add_argument("--before", type=date.fromisoformat, required=True)
     pending.set_defaults(run=_purge_pending)
-    for command in (vacuum, pending):
+    clients = commands.add_parser("clean-clients", allow_abbrev=False)
+    clients.set_defaults(run=_clean_clients)
+    for command in (vacuum, pending, clients):
         command.add_argument("--yes", action="store_true", help="actually do it")
     return parser.parse_args(argv)
 

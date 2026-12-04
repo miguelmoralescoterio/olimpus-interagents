@@ -38,7 +38,9 @@ _SKILL_DIR = Path(__file__).resolve().parent.parent
 if str(_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_SKILL_DIR))
 
-from bin import bootstrap, eventschema, identity, policy, presence, retention, shared
+from bin import (
+    bootstrap, clientsweep, eventschema, identity, policy, presence, retention, shared,
+)
 from bin.ports import (
     PurgeReport,
     LifecycleEvent, LifecycleObserver, MessageStore, RetentionConfigError, StoreConfigError,
@@ -102,6 +104,7 @@ class ClientState:
 
 # Time given to the bus between two slices of a purge.
 PURGE_SLICE_PAUSE_SECONDS = 0.05
+CLIENTS_SWEEP_ENV = "INTERAGENTS_CLIENTS_SWEEP"
 
 
 class Server:
@@ -356,8 +359,20 @@ class Server:
                 await asyncio.sleep(self._purge_pause_seconds())
                 await self._purge_once()
                 self._purge_events_once()
+                self._sweep_clients_once()
         except asyncio.CancelledError:
             return
+
+    def _sweep_clients_once(self) -> None:
+        """Deleting files on the user's machine is opt-in: off unless set to 1."""
+        if os.environ.get(CLIENTS_SWEEP_ENV) != "1":
+            return
+        try:
+            report = clientsweep.sweep_and_record(self._store)
+        except Exception as e:
+            log.warning("clients sweep failed, will retry: %s", type(e).__name__)
+            return
+        log.info("clients sweep: %s", report.detail())
 
     def _purge_pause_seconds(self) -> float:
         try:
