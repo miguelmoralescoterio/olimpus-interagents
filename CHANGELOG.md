@@ -17,6 +17,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (rollback = run the previous build).
 
 ### Fixed
+- Tests: a run in which something ran out of time is reported `NO CONCLUYENTE`
+  and exits 75, neither pass nor failure (OLIMPUSSW-1642). Waits and helper
+  commands no longer have fixed numbers (`INTERAGENTS_TEST_WAIT_S`, default
+  30), and fixed sleeps used as synchronisation wait for the condition instead.
+  A defect that shows as "it never happens" also reads as inconclusive: rerun on
+  an idle machine, and if it repeats it is a defect.
 - Regression test: reconnecting under the same name copies no deliveries
   (OLIMPUSSW-1648). The copy that filled the table was removed earlier; this
   fails if it comes back. No collector was added.

@@ -15,6 +15,7 @@ import websockets
 
 from bin import client, shared, storage
 from bin.server import Server
+from tests.waiting import wait_until_async
 
 OLD_TS = "2026-09-01T00:00:00+00:00"
 RECENT_TS = "2026-11-02T10:00:00+00:00"
@@ -162,13 +163,18 @@ def _delivery_state(srv, message_id, session_id):
     return row["delivery_state"] if row else None
 
 
+async def _gone(srv, sid):
+    """The bus has noticed the close: the session left the registry."""
+    await wait_until_async(lambda: sid not in srv._registry, "the bus did not drop the session")
+
+
 class TestOfflineQueue:
     async def test_direct_to_rearmed_agent_is_queued_and_replayed_once(self, bus):
         srv, port, token = bus
         sender, _ = await _agent(port, token, "milk")
-        luffy, _ = await _agent(port, token, "luffy")
+        luffy, luffy_sid = await _agent(port, token, "luffy")
         await luffy.close()
-        await asyncio.sleep(0.1)
+        await _gone(srv, luffy_sid)
         try:
             await sender.send(json.dumps({"op": "send", "to": "luffy", "text": "review #12"}))
             ack = await _next(sender, "queued")
@@ -176,7 +182,7 @@ class TestOfflineQueue:
             rearmed, new_sid = await _agent(port, token, "luffy")
             replayed = await _next(rearmed, "msg")
             await rearmed.close()
-            await asyncio.sleep(0.1)
+            await _gone(srv, new_sid)
             rearmed_again, _ = await _agent(port, token, "luffy")
             duplicate = await _no_msg(rearmed_again)
             await rearmed_again.close()
@@ -204,9 +210,9 @@ class TestOfflineQueue:
     async def test_queue_is_disabled_without_sqlite(self, bus):
         srv, port, token = bus
         sender, _ = await _agent(port, token, "milk")
-        luffy, _ = await _agent(port, token, "luffy")
+        luffy, luffy_sid = await _agent(port, token, "luffy")
         await luffy.close()
-        await asyncio.sleep(0.1)
+        await _gone(srv, luffy_sid)
         srv._store.close()
         srv._store = None
         try:

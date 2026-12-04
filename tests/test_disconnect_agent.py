@@ -21,6 +21,7 @@ from bin import disconnect, interagents, send, shared, storage
 from bin import list as list_mod
 from bin import server as server_mod
 from bin.server import Server
+from tests.waiting import wait_until_async
 
 REQUESTER_KEY = 4242
 SCRIPT = disconnect.__file__
@@ -193,10 +194,8 @@ class TestDisconnectingAnAgent:
         srv, port, token = bus
         ws, sid, _ = await _agent(port, token, "ghost")
         await ws.close()
-        for _ in range(100):
-            if _session(srv, sid)["status"] == "disconnected":
-                break
-            await asyncio.sleep(0.02)
+        await wait_until_async(
+            lambda: _session(srv, sid)["status"] == "disconnected", "not marked disconnected")
 
         assert _session(srv, sid) == {"status": "disconnected", "disconnected_by": None}
 
@@ -275,10 +274,7 @@ class TestTheOpItself:
         }))
         await _next(control, "welcome")
         await milk.close()
-        for _ in range(100):
-            if milk_sid not in srv._registry:
-                break
-            await asyncio.sleep(0.02)
+        await wait_until_async(lambda: milk_sid not in srv._registry, "milk was not dropped")
 
         await control.send(json.dumps({"op": "disconnect_peer", "name": "ghost"}))
 
@@ -294,10 +290,7 @@ class TestTheListenerStops:
         monkeypatch.setattr(client_mod.spawn, "ensure_server_running", lambda *a, **k: None)
         listener = client_mod.Client(port=port, name="ghost", ppid=999)
         running = asyncio.create_task(listener.run())
-        for _ in range(100):
-            if _names(srv) == ["ghost"]:
-                break
-            await asyncio.sleep(0.02)
+        await wait_until_async(lambda: _names(srv) == ["ghost"], "ghost did not register")
         milk, _ = await _requester(port, token)
 
         await _cli("--name", "ghost")

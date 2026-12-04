@@ -5,6 +5,11 @@ from pathlib import Path
 import pytest
 
 from tests import isolation
+from tests.verdict import (  # noqa: F401 - hooks pytest finds by name
+    pytest_runtest_makereport,
+    pytest_sessionfinish,
+    pytest_terminal_summary,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = REPO_ROOT / "skills" / "interagents"
