@@ -13,6 +13,7 @@ from bin import shared, spawn, storage
 
 # Server module imported lazily to give tests a chance to run shared first
 from bin.server import Server
+from tests.waiting import wait_until_async
 
 
 @pytest.fixture
@@ -540,7 +541,7 @@ class TestReconnect:
         sid, _ = await _hello(ws1, token, name="alpha")
         # Disconnect rudely
         await ws1.close()
-        await asyncio.sleep(0.1)
+        await _gone(srv, sid)
         # Reconnect with the same session_id
         ws2 = await _connect(port)
         try:
@@ -591,7 +592,7 @@ class TestReconnect:
 
             # Disconnect rudely without ever marking the messages read/replied.
             await ws1.close()
-            await asyncio.sleep(0.1)
+            await _gone(srv, sid)
 
             ws2 = await _connect(port)
             try:
@@ -678,7 +679,7 @@ class TestListListenerLiveness:
         await _recv(ws_ctrl)
         try:
             await ws_listener.close()
-            await asyncio.sleep(0.3)
+            await _gone(srv, sid)
             await _send_op(ws_ctrl, "list")
             err = await _recv_until(ws_ctrl, "error")
             assert err["code"] == shared.ErrorCode.UNAUTHORIZED
@@ -717,8 +718,7 @@ class TestControlAfterListenerGone:
         try:
             # Listener disconnects (graceful close)
             await ws_listener.close()
-            # Wait for server to unregister
-            await asyncio.sleep(0.3)
+            await _gone(srv, sid)
             # Now control tries to send via the (gone) listener
             await _send_op(ws_ctrl, "send", to="target", text="should-fail")
             err = await _recv_until(ws_ctrl, "error")
@@ -749,7 +749,7 @@ class TestControlAfterListenerGone:
         await _recv(ws_ctrl)
         try:
             await ws_listener.close()
-            await asyncio.sleep(0.3)
+            await _gone(srv, sid)
             await _send_op(ws_ctrl, "broadcast", text="should-fail")
             err = await _recv_until(ws_ctrl, "error")
             assert err["code"] == shared.ErrorCode.UNAUTHORIZED
@@ -1072,3 +1072,8 @@ class TestPeerEvents:
             assert left["session_id"] == sid_b
         finally:
             await ws_a.close()
+
+
+async def _gone(srv, sid):
+    """The bus has noticed the close: the session left the registry."""
+    await wait_until_async(lambda: sid not in srv._registry, "the bus did not drop the session")

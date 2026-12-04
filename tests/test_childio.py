@@ -10,6 +10,7 @@ import pytest
 
 from bin import shared
 from tests.childio import read_line, wait_for_session
+from tests.waiting import WaitTimedOut
 
 SHORT_S = 0.5
 # Far above SHORT_S even on a loaded machine, far below the child's silence.
@@ -39,7 +40,7 @@ def test_a_child_that_never_finishes_a_line_makes_the_read_give_up(child, first_
                  "time.sleep(20); print('late')")
     started = time.monotonic()
 
-    with pytest.raises(AssertionError, match=f"within {SHORT_S}s"):
+    with pytest.raises(WaitTimedOut, match=f"within {SHORT_S}s"):
         read_line(proc, timeout=SHORT_S)
 
     assert time.monotonic() - started < GAVE_UP_S
@@ -61,7 +62,7 @@ def test_a_child_that_ends_is_reported_at_once_and_on_every_read(child):
 
 
 def test_a_listener_that_never_connects_fails_the_wait(tmp_data_dir):
-    with pytest.raises(AssertionError, match=f"424242 did not connect within {SHORT_S}s"):
+    with pytest.raises(WaitTimedOut, match=f"424242 did not connect within {SHORT_S}s"):
         wait_for_session(424242, timeout=SHORT_S)
 
 
@@ -71,7 +72,7 @@ def test_a_half_written_state_is_not_a_connection(tmp_data_dir, not_ready):
     path.parent.mkdir(parents=True)
     path.write_text(not_ready)
 
-    with pytest.raises(AssertionError, match="did not connect"):
+    with pytest.raises(WaitTimedOut, match="did not connect"):
         wait_for_session(424243, timeout=SHORT_S)
 
     path.write_text('{"session_id": "s1"}')

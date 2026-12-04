@@ -14,6 +14,7 @@ import websockets
 from bin import bootstrap, policy, ports, shared, storage
 from bin.ports import MessageStore, StoreConfigError
 from bin.server import Server
+from tests.waiting import wait_until_async
 
 NOW = "2026-11-02T12:00:00+00:00"
 EARLIER = "2026-11-02T10:00:00+00:00"
@@ -340,7 +341,8 @@ class TestServerUsesOnlyThePort:
         receiver, receiver_sid = await _agent(port, token, "luffy", label)
         await sender.send(json.dumps({"op": "send", "to": "luffy", "text": "hi"}))
         pushed = await _frame(receiver, "msg")
-        await asyncio.sleep(0.1)
+        # The bus marks after pushing: the receiver can see the frame first.
+        await wait_until_async(lambda: fake.named(received_as), f"{received_as} was not called")
         await sender.close()
         await receiver.close()
 

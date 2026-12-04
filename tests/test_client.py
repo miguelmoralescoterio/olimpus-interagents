@@ -18,6 +18,7 @@ import websockets
 
 from bin import shared, client as client_mod, spawn
 from tests.childio import read_line, wait_for_session
+from tests.waiting import wait_until, wait_until_async
 
 REPO = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO / "skills" / "interagents" / "bin"
@@ -231,12 +232,9 @@ class TestNameCollisionAutoRetry:
             env=env_a, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        # Let A win the race deterministically: wait for its state file.
+        # Let A win the race deterministically: wait until the bus welcomed it.
+        wait_for_session(40001)
         state_a_path = tmp_data_dir / "clients" / "40001.session"
-        deadline = time.time() + 5
-        while time.time() < deadline and not state_a_path.exists():
-            time.sleep(0.1)
-        assert state_a_path.exists(), "A never connected"
         env_b = env.copy()
         env_b["INTERAGENTS_PPID_OVERRIDE"] = "40002"
         proc_b = subprocess.Popen(
@@ -247,19 +245,7 @@ class TestNameCollisionAutoRetry:
         )
         try:
             # Wait for B's auto-retry to land at the renamed key.
-            deadline = time.time() + 8
-            state_b_path = tmp_data_dir / "clients" / "40002.session"
-            state_b = None
-            while time.time() < deadline:
-                if state_b_path.exists():
-                    try:
-                        state_b = json.loads(state_b_path.read_text())
-                        if state_b.get("name") == "alpha-2":
-                            break
-                    except (json.JSONDecodeError, OSError):
-                        pass
-                time.sleep(0.2)
-            assert state_b is not None, "B never wrote state"
+            state_b = wait_for_session(40002)
             assert state_b["name"] == "alpha-2", f"B's name = {state_b['name']!r}, expected alpha-2"
             assert proc_a.poll() is None and proc_b.poll() is None
             # A's state file is unchanged
@@ -291,7 +277,7 @@ class TestNameCollisionAutoRetry:
         env["INTERAGENTS_DATA_DIR"] = str(tmp_data_dir)
         env["PYTHONPATH"] = str(REPO)
 
-        listeners = []
+        listeners, names = [], []
         try:
             for i, key in enumerate(("50001", "50002", "50003")):
                 env_i = env.copy()
@@ -303,9 +289,10 @@ class TestNameCollisionAutoRetry:
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 listeners.append(p)
-                time.sleep(0.6)
-            # All three should be alive — first as beta, second as beta-2, third as beta-3.
-            time.sleep(0.5)
+                # One at a time, so each finds the names before it taken.
+                names.append(wait_for_session(int(key))["name"])
+            assert names[:2] == ["beta", "beta-2"]
+            assert len(set(names)) == 3, names
             for i, p in enumerate(listeners):
                 assert p.poll() is None, f"listener {i} unexpectedly exited"
         finally:
@@ -321,6 +308,23 @@ class TestNameCollisionAutoRetry:
                     os.kill(int(pid_path.read_text().strip()), 9)
                 except (OSError, ValueError):
                     pass
+
+
+def _listening(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def _new_server(pid_path, old_pid):
+    try:
+        candidate = int(pid_path.read_text().strip())
+        os.kill(candidate, 0)
+    except (OSError, ValueError):
+        return None
+    return candidate if candidate != old_pid else None
 
 
 @pytest.mark.slow
@@ -342,7 +346,7 @@ class TestReElectionAfterServerCrash:
             env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        time.sleep(0.5)
+        wait_until(lambda: _listening(free_port), "the first server did not listen")
         # Spawn one client.
         env_c = env.copy()
         env_c["INTERAGENTS_PPID_OVERRIDE"] = "30001"
@@ -353,29 +357,13 @@ class TestReElectionAfterServerCrash:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
-            time.sleep(1.0)
+            wait_for_session(30001)
             old_pid = srv_proc.pid
             srv_proc.kill()
             srv_proc.wait()
-            # Wait for re-election (typically <2s with new SO_REUSEADDR).
-            new_pid = None
-            end = time.time() + 6
+            # Without SO_REUSEADDR the rebind fails and no new server ever appears.
             pid_path = tmp_data_dir / f"server.{free_port}.pid"
-            while time.time() < end:
-                if pid_path.exists():
-                    try:
-                        candidate = int(pid_path.read_text().strip())
-                        if candidate != old_pid:
-                            try:
-                                os.kill(candidate, 0)
-                                new_pid = candidate
-                                break
-                            except OSError:
-                                pass
-                    except (OSError, ValueError):
-                        pass
-                time.sleep(0.2)
-            assert new_pid is not None, f"no new server elected after kill"
+            new_pid = wait_until(lambda: _new_server(pid_path, old_pid), "no new server elected")
             assert new_pid != old_pid
             # Verify it's reachable
             with socket.create_connection(("127.0.0.1", free_port), timeout=1.0):
@@ -423,8 +411,6 @@ class TestClientIntegration:
                     }))
                     await ws.recv()  # welcome
                     await ws.send(json.dumps({"op": "send", "to": "beta", "text": "hi from test"}))
-                    # Give the server a beat to deliver before we close
-                    await asyncio.sleep(0.3)
                 finally:
                     await ws.close()
 
@@ -589,7 +575,10 @@ class TestHeartbeatWatchdog:
                     idle_shutdown_minutes=1,
                 )
                 run_task = asyncio.ensure_future(client.run())
-                await asyncio.sleep(1.5)
+                await wait_until_async(
+                    lambda: sum("no pong in" in line for line in printed) >= 2
+                    and any("reconnected" in line for line in printed),
+                    "two stale cycles and a reconnect did not happen")
                 client.stop()
                 try:
                     await asyncio.wait_for(run_task, timeout=2.0)
@@ -603,7 +592,7 @@ class TestHeartbeatWatchdog:
         assert any("no pong in" in line for line in printed), printed
         assert any("reconnecting" in line for line in printed), printed
         assert any("reconnected" in line for line in printed), printed
-        # Multiple stale cycles in 1.5s at a 0.25s timeout confirms the loop
+        # Multiple stale cycles confirm the loop
         # keeps recovering rather than reconnecting once and going quiet.
         assert sum("no pong in" in line for line in printed) >= 2, printed
 
@@ -632,17 +621,13 @@ class TestHeartbeatWatchdog:
                 run_task = asyncio.ensure_future(client.run())
                 # Closing before the welcome would count as the initial
                 # connect, which is silent by design.
-                deadline = time.time() + 30.0
-                while time.time() < deadline and not client.ever_connected:
-                    await asyncio.sleep(0.05)
-                assert client.ever_connected, "client never connected"
+                await wait_until_async(lambda: client.ever_connected, "client never connected")
                 assert not printed, f"unexpected notifications before any disconnect: {printed}"
 
                 await server.connections[0].close()
 
-                deadline = time.time() + 30.0
-                while time.time() < deadline and not any("reconnected" in l for l in printed):
-                    await asyncio.sleep(0.05)
+                await wait_until_async(
+                    lambda: any("reconnected" in line for line in printed), "no reconnect")
                 client.stop()
                 try:
                     await asyncio.wait_for(run_task, timeout=2.0)

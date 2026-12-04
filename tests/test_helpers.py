@@ -8,17 +8,18 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 
 import pytest
 
 from bin import shared
-from tests.childio import read_line
+from tests.childio import read_line, wait_for_session
+from tests.waiting import WAIT_S, WaitTimedOut, has_died, run_child, wait_until
 
 REPO = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO / "skills" / "interagents" / "bin"
+HELPER_GAVE_UP = ("delivery status unknown", "timed out")
 
 
 @pytest.fixture
@@ -53,31 +54,35 @@ def _spawn_listener(port, name, env_data_dir, ppid_override):
     )
 
 
-def _run_helper(script: str, env_data_dir, ppid_override, *args, timeout=10.0):
+def _run_helper(script: str, env_data_dir, ppid_override, *args, timeout=WAIT_S):
     env = os.environ.copy()
     env["INTERAGENTS_DATA_DIR"] = str(env_data_dir)
     env["PYTHONPATH"] = str(REPO)
     env["INTERAGENTS_PPID_OVERRIDE"] = str(ppid_override)
-    return subprocess.run(
-        [sys.executable, str(BIN_DIR / script), *args],
-        env=env, capture_output=True, text=True, timeout=timeout,
+    done = run_child(
+        [sys.executable, str(BIN_DIR / script), *args], env=env, timeout=timeout,
     )
+    # The helpers have their own, shorter deadlines with the bus.
+    for gave_up in HELPER_GAVE_UP:
+        if done.returncode and gave_up in done.stderr:
+            raise WaitTimedOut(f"{script}: the bus did not answer ({gave_up})", timeout)
+    return done
 
 
-def _wait_for_state(env_data_dir, ppid, timeout=5.0):
-    """Wait for the listener state file at <ppid>.session to appear and be valid."""
-    end = time.time() + timeout
-    path = env_data_dir / "clients" / f"{ppid}.session"
-    while time.time() < end:
-        if path.exists():
-            try:
-                state = json.loads(path.read_text())
-                if state.get("session_id"):
-                    return state
-            except (json.JSONDecodeError, OSError):
-                pass
-        time.sleep(0.1)
-    return None
+def _wait_until_delivered(env_data_dir, text):
+    """A listener that acks is `delivered` only once its ack reaches the bus,
+    which may be after the sender already has its answer."""
+    def _delivered():
+        conn = sqlite3.connect(env_data_dir / "interagents.sqlite3")
+        try:
+            return conn.execute(
+                "select 1 from message_deliveries d join messages m on m.id = d.message_id "
+                "where m.text = ? and d.delivery_state = 'delivered'", (text,),
+            ).fetchone()
+        finally:
+            conn.close()
+
+    wait_until(_delivered, f"{text!r} was not marked delivered")
 
 
 def _kill_server():
@@ -102,13 +107,11 @@ class TestSendHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             r = _run_helper("send.py", tmp_data_dir, ppid_a,
                             "--to", "beta", "--text", "hi from alpha")
             assert r.returncode == 0, f"stderr={r.stderr!r}"
-            time.sleep(0.5)
             output = read_line(listener_b)
             assert "hi from alpha" in output
             # `from` should be alpha (the listener for ppid_a), not the control's session_id
@@ -128,16 +131,13 @@ class TestSendHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            state_a = _wait_for_state(tmp_data_dir, ppid_a)
-            state_b = _wait_for_state(tmp_data_dir, ppid_b)
-            assert state_a is not None
-            assert state_b is not None
-            time.sleep(0.5)
+            state_a = wait_for_session(ppid_a)
+            state_b = wait_for_session(ppid_b)
             r = _run_helper("send.py", tmp_data_dir, ppid_a,
                             "--to", "beta", "--text", "persist this",
                             "--in-reply-to-message-id", "orig-1")
             assert r.returncode == 0, f"stderr={r.stderr!r}"
-            time.sleep(0.5)
+            _wait_until_delivered(tmp_data_dir, "persist this")
 
             log_path = tmp_data_dir / "messages.log"
             log_text = log_path.read_text()
@@ -186,18 +186,18 @@ class TestSendHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             sent = _run_helper("send.py", tmp_data_dir, ppid_a,
                                "--to", "beta", "--text", "survive kill")
             assert sent.returncode == 0, f"stderr={sent.stderr!r}"
-            time.sleep(0.5)
+            _wait_until_delivered(tmp_data_dir, "survive kill")
 
             pid_path = tmp_data_dir / f"server.{free_port}.pid"
             assert pid_path.exists()
-            os.kill(int(pid_path.read_text().strip()), 9)
-            time.sleep(0.2)
+            server_pid = int(pid_path.read_text().strip())
+            os.kill(server_pid, 9)
+            wait_until(lambda: has_died(server_pid), "the server did not die")
 
             conn = sqlite3.connect(tmp_data_dir / "interagents.sqlite3")
             conn.row_factory = sqlite3.Row
@@ -231,15 +231,12 @@ class TestSendHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            state_b = _wait_for_state(tmp_data_dir, ppid_b)
-            _wait_for_state(tmp_data_dir, ppid_a)
-            assert state_b is not None
-            time.sleep(0.5)
+            state_b = wait_for_session(ppid_b)
+            wait_for_session(ppid_a)
 
             sent = _run_helper("send.py", tmp_data_dir, ppid_a,
                                "--to", "beta", "--text", "please check")
             assert sent.returncode == 0, f"stderr={sent.stderr!r}"
-            time.sleep(0.5)
 
             conn = sqlite3.connect(tmp_data_dir / "interagents.sqlite3")
             conn.row_factory = sqlite3.Row
@@ -263,7 +260,6 @@ class TestSendHelper:
                 original["id"],
             )
             assert reply.returncode == 0, f"stderr={reply.stderr!r}"
-            time.sleep(0.5)
 
             conn = sqlite3.connect(tmp_data_dir / "interagents.sqlite3")
             conn.row_factory = sqlite3.Row
@@ -299,8 +295,7 @@ class TestSendHelper:
         ppid = 20003
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
         try:
-            _wait_for_state(tmp_data_dir, ppid)
-            time.sleep(0.5)
+            wait_for_session(ppid)
             r = _run_helper("send.py", tmp_data_dir, ppid,
                             "--to", "nobody", "--text", "hi")
             assert r.returncode == 1
@@ -325,13 +320,11 @@ class TestSendHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             r = _run_helper("send.py", tmp_data_dir, ppid_a,
                             "--all", "--text", "hello everyone")
             assert r.returncode == 0
-            time.sleep(0.5)
             line_b = read_line(listener_b)
             assert "hello everyone" in line_b
             assert 'from="alpha"' in line_b
@@ -352,13 +345,11 @@ class TestDrainHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             r = _run_helper("send.py", tmp_data_dir, ppid_a,
                             "--all", "--text", "codex should drain this")
             assert r.returncode == 0
-            time.sleep(0.5)
 
             drained = _run_helper("drain.py", tmp_data_dir, ppid_b)
             assert drained.returncode == 0, f"stderr={drained.stderr!r}"
@@ -397,13 +388,11 @@ class TestDrainHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             r = _run_helper("send.py", tmp_data_dir, ppid_a,
                             "--all", "--text", "alpha broadcast")
             assert r.returncode == 0
-            time.sleep(0.5)
 
             drained = _run_helper("drain.py", tmp_data_dir, ppid_a)
             assert drained.returncode == 0
@@ -422,20 +411,18 @@ class TestDrainHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         daemon_pid = None
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
+            wait_for_session(ppid_a)
             r = _run_helper("interagents.py", tmp_data_dir, ppid_b,
                             "connect", "--daemon", "--port", str(free_port),
                             "--name", "beta", "--label", "codex")
             assert r.returncode == 0, f"stderr={r.stderr!r}"
-            state_b = _wait_for_state(tmp_data_dir, ppid_b)
-            assert state_b is not None
+            state_b = wait_for_session(ppid_b)
             assert state_b["name"] == "beta"
             daemon_pid = int(state_b["listener_pid"])
 
             sent = _run_helper("send.py", tmp_data_dir, ppid_a,
                                "--all", "--text", "daemon drain message")
             assert sent.returncode == 0
-            time.sleep(0.5)
 
             drained = _run_helper("drain.py", tmp_data_dir, ppid_b)
             assert drained.returncode == 0
@@ -461,9 +448,8 @@ class TestListHelper:
         listener_a = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid_a)
         listener_b = _spawn_listener(free_port, "beta", tmp_data_dir, ppid_b)
         try:
-            _wait_for_state(tmp_data_dir, ppid_a)
-            _wait_for_state(tmp_data_dir, ppid_b)
-            time.sleep(0.5)
+            wait_for_session(ppid_a)
+            wait_for_session(ppid_b)
             r = _run_helper("list.py", tmp_data_dir, ppid_a)
             assert r.returncode == 0, f"stderr={r.stderr!r}"
             assert "alpha" in r.stdout
@@ -481,7 +467,7 @@ class TestListHelper:
         ppid = 20031
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
         try:
-            _wait_for_state(tmp_data_dir, ppid)
+            wait_for_session(ppid)
             r = _run_helper("list.py", tmp_data_dir, ppid, "--self")
             assert r.returncode == 0
             assert "alpha" in r.stdout
@@ -503,15 +489,13 @@ class TestStaleStateCleanup:
     def test_send_handles_stale_state(self, tmp_data_dir, free_port):
         ppid = 60001
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
-        state = _wait_for_state(tmp_data_dir, ppid)
-        assert state is not None
+        state = wait_for_session(ppid)
         # SIGKILL bypasses atexit so state+lock files remain on disk;
         # SIGKILL also releases the flock so unlink_if_matches' flock check
         # succeeds. Then tamper state to simulate a stale entry the server no
         # longer recognizes.
         listener.kill()
         listener.wait(timeout=2)
-        time.sleep(0.5)  # let server detect TCP close + unregister
         state_path = tmp_data_dir / "clients" / f"{ppid}.session"
         stale = dict(state)
         stale["session_id"] = "00000000-0000-0000-0000-000000000000"
@@ -529,11 +513,9 @@ class TestStaleStateCleanup:
     def test_list_handles_stale_state(self, tmp_data_dir, free_port):
         ppid = 60002
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
-        state = _wait_for_state(tmp_data_dir, ppid)
-        assert state is not None
+        state = wait_for_session(ppid)
         listener.kill()
         listener.wait(timeout=2)
-        time.sleep(0.5)
         state_path = tmp_data_dir / "clients" / f"{ppid}.session"
         stale = dict(state)
         stale["session_id"] = "00000000-0000-0000-0000-000000000000"
@@ -552,8 +534,7 @@ class TestStaleStateCleanup:
         ppid = 60003
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
         try:
-            state = _wait_for_state(tmp_data_dir, ppid)
-            assert state is not None
+            state = wait_for_session(ppid)
             state_path = tmp_data_dir / "clients" / f"{ppid}.session"
             stale = dict(state)
             stale["session_id"] = "00000000-0000-0000-0000-000000000000"
@@ -581,7 +562,7 @@ class TestStateFileLifecycle:
         ppid = 60003
         listener = _spawn_listener(free_port, "alpha", tmp_data_dir, ppid)
         try:
-            state = _wait_for_state(tmp_data_dir, ppid)
+            state = wait_for_session(ppid)
             assert state is not None, "listener never wrote state"
             state_path = tmp_data_dir / "clients" / f"{ppid}.session"
             assert state_path.exists()

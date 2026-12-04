@@ -14,6 +14,7 @@ import websockets
 from bin import list as list_cli
 from bin import send, shared, storage
 from bin.server import Server
+from tests.waiting import wait_until_async
 
 SILENCE_S = 0.4
 ACCEPTED = [shared.CAP_ACCEPTED]
@@ -198,16 +199,21 @@ class TestAcceptedAcknowledgement:
         assert quiet
 
 
+async def _gone(srv, sid):
+    """The bus has noticed the close: the session left the registry."""
+    await wait_until_async(lambda: sid not in srv._registry, "the bus did not drop the session")
+
+
 class TestQueuedIsHonest:
-    async def _offline_luffy(self, port, token):
-        luffy, _, _, _ = await _agent(port, token, "luffy")
+    async def _offline_luffy(self, srv, port, token):
+        luffy, sid, _, _ = await _agent(port, token, "luffy")
         await luffy.close()
-        await asyncio.sleep(0.1)
+        await _gone(srv, sid)
 
     async def test_queued_is_refused_when_the_message_could_not_be_stored(self, bus, monkeypatch):
         srv, port, token = bus
         sender, _, _, _ = await _agent(port, token, "milk")
-        await self._offline_luffy(port, token)
+        await self._offline_luffy(srv, port, token)
         monkeypatch.setattr(srv, "_persist_message", lambda msg, kind, recipients: False)
         try:
             await _direct(sender, "luffy")
@@ -220,7 +226,7 @@ class TestQueuedIsHonest:
     async def test_queued_is_only_promised_after_the_row_exists(self, bus):
         srv, port, token = bus
         sender, _, _, _ = await _agent(port, token, "milk")
-        await self._offline_luffy(port, token)
+        await self._offline_luffy(srv, port, token)
         try:
             await _direct(sender, "luffy", "later")
             reply = await _next(sender, "queued")
@@ -239,9 +245,9 @@ class TestExactNameBeatsPrefix:
     async def test_offline_exact_name_is_queued_instead_of_reaching_a_prefix_match(self, bus):
         srv, port, token = bus
         sender, _, _, _ = await _agent(port, token, "milk")
-        kanon, _, _, _ = await _agent(port, token, "kanon")
+        kanon, kanon_sid, _, _ = await _agent(port, token, "kanon")
         await kanon.close()
-        await asyncio.sleep(0.1)
+        await _gone(srv, kanon_sid)
         other, _, _, _ = await _agent(port, token, "kanon-2")
         try:
             await _direct(sender, "kanon", "for the original")
