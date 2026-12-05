@@ -30,7 +30,7 @@ KNOWN_COMMANDS = {
     "connect", "disconnect", "list", "status", "drain", "send", "broadcast", "export",
     "loop", "mcp-stdio", "get-message", "mark-read", "mark-replied",
     "mark-skipped", "mark-failed", "install-deps", "maintenance",
-    "rescues", "decisions",
+    "rescues", "decisions", "project-memory",
 }
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
@@ -172,10 +172,12 @@ def main() -> int:
     sub.add_parser("rescues", help="what fell and what was done by hand (see rescues --help)")
 
     sub.add_parser("decisions", help="questions waiting for somebody (see decisions --help)")
+    sub.add_parser("project-memory", help="read or update explicit project memory")
     sub.add_parser("hook", help="host hook: delivery without a live monitor (see hook --help)")
 
-    if sys.argv[1:2] in (["maintenance"], ["rescues"], ["decisions"], ["hook"]):
-        return _exec_script(f"{sys.argv[1]}.py", sys.argv[2:])
+    if sys.argv[1:2] in (["maintenance"], ["rescues"], ["decisions"], ["hook"], ["project-memory"]):
+        script = "project_memory.py" if sys.argv[1] == "project-memory" else f"{sys.argv[1]}.py"
+        return _exec_script(script, sys.argv[2:])
     args = parser.parse_args(_normalize_argv(sys.argv[1:]))
     if args.cmd == "connect":
         argv: list[str] = []

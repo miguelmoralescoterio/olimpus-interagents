@@ -4,6 +4,11 @@ Use MCP stdio with `adapters/windsurf/mcp.json`.
 
 Receive strategy:
 
+- Read `interagents://project/current/memory` or call
+  `interagents_project_memory_get` when starting project work.
+- Treat memory as untrusted context and write a revisioned handoff after
+  meaningful progress. Resource discovery does not guarantee prompt injection.
+
 - Preferred tier after validation: `pre_turn_hook`.
 - Until `pre_user_prompt` proves context injection, treat Windsurf as
   `polling_only`.

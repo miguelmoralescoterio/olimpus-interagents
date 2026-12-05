@@ -189,6 +189,55 @@ class DecisionStore(Protocol):
     def close(self) -> None: ...
 
 
+@dataclass(frozen=True)
+class ProjectMemoryEntry:
+    """One immutable revision of a project-memory section."""
+
+    project_id: str
+    section: str
+    revision: int
+    content: str
+    author: str
+    created_at: str
+
+
+class ProjectMemoryConflict(RuntimeError):
+    """A section changed since the caller read its expected revision."""
+
+    def __init__(self, expected_revision: int, actual_revision: int) -> None:
+        self.expected_revision = expected_revision
+        self.actual_revision = actual_revision
+        super().__init__(
+            f"stale project-memory revision: expected {expected_revision}, "
+            f"current {actual_revision}"
+        )
+
+
+class ProjectMemoryStore(Protocol):
+    """Persistent revisions for explicitly managed project context."""
+
+    def current(self, project_id: str, section: str) -> ProjectMemoryEntry | None: ...
+
+    def sections(self, project_id: str) -> list[ProjectMemoryEntry]: ...
+
+    def history(
+        self, project_id: str, section: str, limit: int,
+    ) -> list[ProjectMemoryEntry]: ...
+
+    def save(
+        self,
+        *,
+        project_id: str,
+        section: str,
+        content: str,
+        author: str,
+        expected_revision: int,
+        changed_at: str,
+    ) -> ProjectMemoryEntry: ...
+
+    def close(self) -> None: ...
+
+
 class MessageStore(Protocol):
     def mark_session_ended(self, *, name: str, session_id: str, at: str) -> bool: ...
 

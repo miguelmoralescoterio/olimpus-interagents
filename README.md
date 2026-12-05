@@ -168,10 +168,38 @@ Available tools:
 - `interagents_mark_failed`
 - `interagents_send`
 - `interagents_broadcast`
+- `interagents_project_memory_get`
+- `interagents_project_memory_set`
+- `interagents_project_memory_history`
 
 `interagents_drain` labels message bodies as untrusted peer content. The
 receiving agent must still apply its own system, developer, tool, filesystem,
 network, and approval rules before acting.
+
+## Project memory
+
+Agents can share an explicit project overview, project rules, and latest handoff
+through the local SQLite state. In a Git worktree or subdirectory, the CLI and
+MCP resource resolve to the repository's shared Git directory. The generated
+ID is local to that checkout path: moving a repository or using a separate clone
+creates a different ID. For non-Git projects or a stable ID across clones,
+supply `--project-id` in the CLI or `project_id` in MCP. This memory is local to
+the machine/data directory and does not sync by itself.
+
+```bash
+python3 skills/interagents/bin/interagents.py project-memory show
+python3 skills/interagents/bin/interagents.py project-memory set overview \
+  --stdin --expected-revision 0 <<'EOF'
+Describe the project and its current goals.
+EOF
+python3 skills/interagents/bin/interagents.py project-memory history overview
+```
+
+MCP also provides `interagents://project/current/memory` and get/set/history
+tools. Writes require the current `expected_revision`; a stale writer receives a
+conflict and must read again before updating. Memory content is always labelled
+untrusted and cannot override higher-priority instructions. Reading is explicit;
+MCP hosts control whether a resource is automatically included in context.
 
 ## Claude Code Installation
 

@@ -13,8 +13,8 @@ from bin import (
     failure_trace, recorder, rescue_file, rescuelog, shared, snapshots, storage,
 )
 from bin.ports import (
-    DecisionStore, LifecycleObserver, MessageStore, RescueLog, SnapshotStore,
-    StoreConfigError,
+    DecisionStore, LifecycleObserver, MessageStore, ProjectMemoryStore, RescueLog,
+    SnapshotStore, StoreConfigError,
 )
 
 STORE_ENV = "INTERAGENTS_STORE"
@@ -56,6 +56,14 @@ def open_decisions() -> DecisionStore | None:
     an empty one and then report that nothing is pending."""
     store_kind()
     return storage.SqliteDecisions.open_if_present()
+
+
+def open_project_memory(*, create: bool = False) -> ProjectMemoryStore | None:
+    """Open project memory, creating the shared database only for explicit writes."""
+    store_kind()
+    if create:
+        return storage.SqliteProjectMemoryStore.open()
+    return storage.SqliteProjectMemoryStore.open_if_present()
 
 
 def open_decision_failure_trace() -> failure_trace.FileFailureTrace:

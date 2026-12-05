@@ -6,6 +6,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Explicit project memory shared by local agents through SQLite: overview,
+  project rules and latest handoff, with revision history and stale-write
+  conflicts. CLI and MCP tools/resource are available; Git subdirectories and
+  worktrees share an ID derived from the local common directory (ELUX-20).
 - The listing's «proceso vivo, sin monitor» line names the pid (or every pid)
   that backs it, or says it could not check it (OLIMPUSSW-1664). Client only:
   no server restart needed.
