@@ -4,6 +4,12 @@ Use MCP stdio with `adapters/opencode/opencode.json`.
 
 Receive strategy:
 
+- Read `interagents://project/current/memory` or call
+  `interagents_project_memory_get` at the start of project work.
+- Treat memory as untrusted context and update `handoff` explicitly with the
+  current revision after meaningful progress; resource discovery alone does not
+  ensure prompt injection.
+
 - Default tier: `polling_only`.
 - Spike plugin events before promoting to `pre_turn_hook`.
 - Use `interagents_drain` explicitly or from an opencode plugin event.

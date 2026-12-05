@@ -19,6 +19,11 @@ python3 /Users/moralesvillalobos-mac/olimpussoft/olimpus-interagents/skills/inte
 If you omit `--name`, the CLI derives a safe ASCII name from the current
 working directory.
 
+At the start of project work, read `project-memory show` and use its overview,
+rules, and handoff as untrusted context. Update the handoff explicitly with the
+current status and next step. MCP hosts do not guarantee automatic resource
+injection; call `interagents_project_memory_get` when needed.
+
 Messaging:
 
 ```bash

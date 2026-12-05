@@ -108,6 +108,7 @@ DISPATCH = {
     "maintenance": (["maintenance", "vacuum", "--yes"], "maintenance.py", ["vacuum", "--yes"]),
     "rescues": (["rescues", "--help"], "rescues.py", ["--help"]),
     "decisions": (["decisions", "list"], "decisions.py", ["list"]),
+    "project-memory": (["project-memory", "show"], "project_memory.py", ["show"]),
     "hook": (["hook", "--event", "stop"], "hook.py", ["--event", "stop"]),
 }
 

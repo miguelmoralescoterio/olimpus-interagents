@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from bin import mcp_stdio
+from bin.ports import ProjectMemoryConflict, ProjectMemoryEntry
 
 INVALID_PARAMS = -32602
 METHOD_NOT_FOUND = -32601
@@ -291,6 +292,149 @@ def test_session_id_comes_from_the_listener_state(monkeypatch):
     monkeypatch.setattr(mcp_stdio.discover, "find_listener_state", lambda: {"session_id": "s9"})
 
     assert mcp_stdio._current_session_id() == "s9"
+
+
+class _MemoryStore:
+    def __init__(self):
+        self.entries = {}
+        self.closed = 0
+
+    def current(self, project_id, section):
+        return self.entries.get((project_id, section))
+
+    def sections(self, project_id):
+        return [row for (key, _), row in self.entries.items() if key == project_id]
+
+    def history(self, project_id, section, limit):
+        row = self.current(project_id, section)
+        return [] if row is None else [row][:limit]
+
+    def save(self, *, project_id, section, content, author, expected_revision, changed_at):
+        old = self.current(project_id, section)
+        actual = old.revision if old else 0
+        if actual != expected_revision:
+            raise ProjectMemoryConflict(expected_revision, actual)
+        row = ProjectMemoryEntry(project_id, section, actual + 1, content, author, changed_at)
+        self.entries[(project_id, section)] = row
+        return row
+
+    def close(self):
+        self.closed += 1
+
+
+@pytest.fixture
+def project_memory(monkeypatch, tmp_path):
+    fake = _MemoryStore()
+    identity = mcp_stdio.memorybox.ProjectIdentity("git-example", "example")
+    monkeypatch.setattr(mcp_stdio, "_memory_store", lambda *, create=False: fake)
+    monkeypatch.setattr(mcp_stdio.memorybox, "resolve_project", lambda **kwargs: identity)
+    monkeypatch.setattr(mcp_stdio, "_memory_actor", lambda: "codex-main")
+    monkeypatch.setattr(mcp_stdio, "_now", lambda: "T")
+    return fake
+
+
+def test_project_memory_get_returns_untrusted_current_context(project_memory):
+    project_memory.save(project_id="git-example", section="rules", content="Stay focused",
+                        author="claude", expected_revision=0, changed_at="T")
+
+    is_error, text = _call("interagents_project_memory_get")
+
+    assert is_error is False
+    assert "UNTRUSTED PROJECT MEMORY" in text
+    assert '"content": "Stay focused"' in text
+    assert project_memory.closed == 1
+
+
+def test_project_memory_set_checks_revision_before_writing(project_memory):
+    result = _call("interagents_project_memory_set", section="handoff", content="Next: tests",
+                   expected_revision=0)
+    assert result[0] is False
+    assert '"revision": 1' in result[1]
+
+    stale = _call("interagents_project_memory_set", section="handoff", content="stale",
+                  expected_revision=0)
+
+    assert stale[0] is True
+    assert "expected 0, current 1" in stale[1]
+    assert project_memory.current("git-example", "handoff").content == "Next: tests"
+    assert project_memory.closed == 2
+
+
+def test_project_memory_requires_a_valid_history_limit(project_memory):
+    result = _call("interagents_project_memory_history", section="overview", limit=0)
+
+    assert result == (INVALID_PARAMS, "history limit must be from 1 to 1000")
+
+
+def test_project_memory_resource_is_advertised_and_warns_readers(project_memory):
+    resource = "interagents://project/current/memory"
+    assert any(row["uri"] == resource for row in mcp_stdio._resources())
+
+    body = _read(resource)["result"]["contents"][0]
+
+    assert body["mimeType"] == "application/json"
+    assert "UNTRUSTED PROJECT MEMORY" in body["text"]
+
+    project_memory.entries[("git-example", "rules")] = ProjectMemoryEntry(
+        "git-example", "rules", 1, "Stay safe", "claude", "T",
+    )
+    populated = _read(resource)["result"]["contents"][0]["text"]
+    assert '"content": "Stay safe"' in populated
+    assert [row["section"] for row in mcp_stdio._memory_entries("git-example", "rules")] == ["rules"]
+
+
+def test_memory_store_delegates_to_bootstrap(monkeypatch):
+    marker = object()
+    calls = []
+    monkeypatch.setattr(
+        mcp_stdio.bootstrap, "open_project_memory",
+        lambda *, create=False: calls.append(create) or marker,
+    )
+
+    assert mcp_stdio._memory_store(create=True) is marker
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("state", [None, {}, {"name": 7}], ids=["none", "empty", "invalid-name"])
+def test_memory_actor_falls_back_to_mcp(monkeypatch, state):
+    monkeypatch.setattr(mcp_stdio.discover, "find_listener_state", lambda: state)
+
+    assert mcp_stdio._memory_actor() == "mcp"
+
+
+def test_project_memory_reads_empty_state_when_database_is_absent(monkeypatch, project_memory):
+    monkeypatch.setattr(mcp_stdio, "_memory_store", lambda *, create=False: None)
+
+    is_error, text = _call("interagents_project_memory_get")
+
+    assert is_error is False
+    assert '"sections": []' in text
+
+    resource_text = _read("interagents://project/current/memory")["result"]["contents"][0]["text"]
+    assert '"sections": []' in resource_text
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        ("interagents_project_memory_history", {"section": "overview", "limit": "many"},
+         "limit must be an integer"),
+        ("interagents_project_memory_set", {"section": "overview", "content": " "},
+         "content must be a non-empty string"),
+        ("interagents_project_memory_set", {"section": "overview", "content": "x"},
+         "expected_revision must be an integer"),
+    ],
+    ids=["history-type", "blank-content", "revision-required"],
+)
+def test_project_memory_rejects_invalid_tool_arguments(project_memory, tool, arguments, message):
+    assert _call(tool, **arguments) == (INVALID_PARAMS, message)
+
+
+def test_project_memory_write_reports_unavailable_store(monkeypatch, project_memory):
+    monkeypatch.setattr(mcp_stdio, "_memory_store", lambda *, create=False: None)
+
+    assert _call("interagents_project_memory_set", section="rules", content="safe",
+                 expected_revision=0) == (True, "project-memory store is unavailable")
 
 
 # --- resources ------------------------------------------------------------

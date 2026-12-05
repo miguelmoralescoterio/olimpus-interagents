@@ -26,7 +26,8 @@ from bin.policy import (  # noqa: F401  (re-exported: callers and tests import t
     receive_strategy_for,
 )
 from bin.ports import (
-    Decision, EventRecord, PurgeReport, RetentionConfigError, RetentionSettings,
+    Decision, EventRecord, ProjectMemoryConflict, ProjectMemoryEntry, PurgeReport,
+    RetentionConfigError, RetentionSettings,
 )
 
 SCHEMA_VERSION = 2
@@ -87,6 +88,7 @@ def connect(path: Path | None = None, *, force: bool = False) -> sqlite3.Connect
     ensure_agents(conn)
     ensure_events(conn)
     ensure_decisions(conn)
+    ensure_project_memory(conn)
     try:
         shared.secure_file(target)
     except OSError:
@@ -456,6 +458,82 @@ def ensure_decisions(conn: sqlite3.Connection) -> None:
     )
 
 
+def ensure_project_memory(conn: sqlite3.Connection) -> None:
+    """Add immutable project-memory revisions without advancing user_version.
+
+    Older builds do not read this table and continue opening the same database,
+    which makes rollback a restart with the previous build.
+    """
+    conn.executescript(
+        """
+        create table if not exists project_memory (
+          project_id text not null,
+          section text not null check(section in ('overview', 'rules', 'handoff')),
+          revision integer not null check(revision > 0),
+          content text not null,
+          author text not null,
+          created_at text not null,
+          primary key (project_id, section, revision)
+        );
+        create index if not exists idx_project_memory_latest
+          on project_memory(project_id, section, revision desc);
+        """
+    )
+
+
+def _project_memory_entry(row: sqlite3.Row | None) -> ProjectMemoryEntry | None:
+    return None if row is None else ProjectMemoryEntry(**dict(row))
+
+
+def current_project_memory(
+    conn: sqlite3.Connection, *, project_id: str, section: str,
+) -> ProjectMemoryEntry | None:
+    row = conn.execute(
+        """
+        select project_id, section, revision, content, author, created_at
+        from project_memory where project_id = ? and section = ?
+        order by revision desc limit 1
+        """,
+        (project_id, section),
+    ).fetchone()
+    return _project_memory_entry(row)
+
+
+def project_memory_sections(
+    conn: sqlite3.Connection, *, project_id: str,
+) -> list[ProjectMemoryEntry]:
+    rows = conn.execute(
+        """
+        select current.project_id, current.section, current.revision,
+               current.content, current.author, current.created_at
+        from project_memory as current
+        join (
+          select section, max(revision) as revision
+          from project_memory where project_id = ? group by section
+        ) as latest
+          on latest.section = current.section and latest.revision = current.revision
+        where current.project_id = ?
+        order by current.section
+        """,
+        (project_id, project_id),
+    ).fetchall()
+    return [entry for row in rows if (entry := _project_memory_entry(row)) is not None]
+
+
+def project_memory_history(
+    conn: sqlite3.Connection, *, project_id: str, section: str, limit: int,
+) -> list[ProjectMemoryEntry]:
+    rows = conn.execute(
+        """
+        select project_id, section, revision, content, author, created_at
+        from project_memory where project_id = ? and section = ?
+        order by revision desc limit ?
+        """,
+        (project_id, section, limit),
+    ).fetchall()
+    return [entry for row in rows if (entry := _project_memory_entry(row)) is not None]
+
+
 _OPEN = "answered_at = '' and withdrawn_at = ''"
 
 
@@ -509,6 +587,83 @@ class SqliteDecisions:
                 f"where id = ? and {_OPEN}",
                 (by, at, decision_id),
             ).rowcount == 1
+
+
+class SqliteProjectMemoryStore:
+    """Versioned project memory over the shared SQLite database."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    @classmethod
+    def open(cls, path: Path | None = None) -> "SqliteProjectMemoryStore":
+        return cls(connect(path))
+
+    @classmethod
+    def open_if_present(cls) -> "SqliteProjectMemoryStore | None":
+        if not sqlite_enabled() or not db_path().exists():
+            return None
+        return cls.open()
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def current(self, project_id: str, section: str) -> ProjectMemoryEntry | None:
+        return current_project_memory(
+            self.connection, project_id=project_id, section=section,
+        )
+
+    def sections(self, project_id: str) -> list[ProjectMemoryEntry]:
+        return project_memory_sections(self.connection, project_id=project_id)
+
+    def history(
+        self, project_id: str, section: str, limit: int,
+    ) -> list[ProjectMemoryEntry]:
+        return project_memory_history(
+            self.connection, project_id=project_id, section=section, limit=limit,
+        )
+
+    def save(
+        self,
+        *,
+        project_id: str,
+        section: str,
+        content: str,
+        author: str,
+        expected_revision: int,
+        changed_at: str,
+    ) -> ProjectMemoryEntry:
+        conn = self.connection
+        conn.execute("begin immediate")
+        try:
+            row = conn.execute(
+                "select max(revision) from project_memory where project_id = ? and section = ?",
+                (project_id, section),
+            ).fetchone()
+            actual_revision = int(row[0] or 0)
+            if actual_revision != expected_revision:
+                raise ProjectMemoryConflict(expected_revision, actual_revision)
+            next_revision = actual_revision + 1
+            conn.execute(
+                """
+                insert into project_memory
+                  (project_id, section, revision, content, author, created_at)
+                values (?, ?, ?, ?, ?, ?)
+                """,
+                (project_id, section, next_revision, content, author, changed_at),
+            )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return ProjectMemoryEntry(
+            project_id=project_id,
+            section=section,
+            revision=next_revision,
+            content=content,
+            author=author,
+            created_at=changed_at,
+        )
 
 
 def record_event(conn: sqlite3.Connection, event: EventRecord) -> None:
