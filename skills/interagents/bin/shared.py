@@ -650,3 +650,10 @@ def resolve_listener_key() -> int:
     if agent > 0:
         return agent
     return os.getppid()
+
+
+def own_session_key() -> int | None:
+    """The key a reader may take an identity from. None for pid 1: a listener
+    kept by launchd or systemd is filed there, and it is nobody else's."""
+    key = resolve_listener_key()
+    return key if key > 1 else None

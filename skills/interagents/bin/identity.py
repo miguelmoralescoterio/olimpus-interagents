@@ -75,7 +75,8 @@ def forget(key: int) -> None:
 
 
 def current() -> Identity | None:
-    return read(shared.resolve_listener_key())
+    key = shared.own_session_key()
+    return None if key is None else read(key)
 
 
 def live_names() -> tuple[set[str], bool]:
