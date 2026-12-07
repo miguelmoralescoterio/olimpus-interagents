@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A session without its own listener no longer takes another session's identity
+  (OLIMPUSSW-1675): `list --self`, `send`, `drain`, hooks and `decisions` read
+  only the session's own state, never an ancestor's nor pid 1's (where a listener
+  kept by launchd is filed). They now answer «not connected». A script nested in
+  a plain terminal no longer finds the outer shell's listener. Client only: no
+  server restart needed.
+
 ### Added
 - Explicit project memory shared by local agents through SQLite: overview,
   project rules and latest handoff, with revision history and stale-write
